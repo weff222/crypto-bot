@@ -26,6 +26,10 @@ trading_bot/
 └── tests/
 ```
 
+## Pobierz (v1.0.0, tylko Linux)
+- [KryptoBot-x86_64.AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.0.0/KryptoBot-x86_64.AppImage) – uruchom bezpośrednio (wymaga FUSE)
+- [KryptoBot-linux.tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.0.0/KryptoBot-linux.tar.gz) – rozpakuj i uruchom `./KryptoBot` (bez FUSE)
+
 ## Uruchomienie aplikacji (Linux)
 ```bash
 cd trading_bot
