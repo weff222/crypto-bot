@@ -79,6 +79,8 @@ class TradingApp:
         self.test_btn.pack(side=tk.LEFT, padx=4)
         self.import_btn = ttk.Button(btns, text="Importuj symbole", command=self.import_symbols)
         self.import_btn.pack(side=tk.LEFT, padx=4)
+        self.all_btn = ttk.Button(btns, text="Wszystkie (827)", command=self.load_all_symbols)
+        self.all_btn.pack(side=tk.LEFT, padx=4)
 
         self.status_var = tk.StringVar(value="Zatrzymany")
         ttk.Label(top, textvariable=self.status_var, foreground="blue").grid(row=6, column=0, columnspan=4, sticky=tk.W)
@@ -284,6 +286,18 @@ class TradingApp:
             return
         # pokaż okno wyboru
         self._show_symbol_picker(syms)
+
+    def load_all_symbols(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "symbols_bybit.txt")
+        try:
+            with open(path) as f:
+                syms = [l.strip() for l in f if l.strip()]
+        except Exception as e:
+            messagebox.showerror("Błąd", f"Nie znaleziono pliku: {e}")
+            return
+        self.symbols_var.set(",".join(syms))
+        self.status_var.set(f"Załadowano {len(syms)} symboli")
 
     def _show_symbol_picker(self, syms):
         win = tk.Toplevel(self.root)
