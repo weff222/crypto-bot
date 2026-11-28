@@ -46,7 +46,7 @@ class TradingApp:
         ttk.Entry(top, textvariable=self.capital_var, width=8).grid(row=0, column=3, padx=4)
 
         ttk.Label(top, text="Symbole (przecinek):").grid(row=1, column=0, sticky=tk.W)
-        self.symbols_var = tk.StringVar(value="BTC/USDT:USDT,ETH/USDT:USDT,SOL/USDT:USDT,DOGE/USDT:USDT,XRP/USDT:USDT")
+        self.symbols_var = tk.StringVar(value="BTC/USDT:USDT,ETH/USDT:USDT,SOL/USDT:USDT,DOGE/USDT:USDT,XRP/USDT:USDT,PEPE/USDT:USDT,SHIB/USDT:USDT,WIF/USDT:USDT,BONK/USDT:USDT,ADA/USDT:USDT,AVAX/USDT:USDT,LINK/USDT:USDT,SUI/USDT:USDT,ARB/USDT:USDT,OP/USDT:USDT")
         ttk.Entry(top, textvariable=self.symbols_var, width=70).grid(row=1, column=1, columnspan=3, padx=4, pady=4)
 
         ttk.Label(top, text="Warmup (s):").grid(row=2, column=0, sticky=tk.W)
@@ -75,6 +75,10 @@ class TradingApp:
         self.start_btn.pack(side=tk.LEFT, padx=4)
         self.stop_btn = ttk.Button(btns, text="Stop", command=self.stop, state=tk.DISABLED)
         self.stop_btn.pack(side=tk.LEFT, padx=4)
+        self.test_btn = ttk.Button(btns, text="Test API", command=self.test_api)
+        self.test_btn.pack(side=tk.LEFT, padx=4)
+        self.import_btn = ttk.Button(btns, text="Importuj symbole", command=self.import_symbols)
+        self.import_btn.pack(side=tk.LEFT, padx=4)
 
         self.status_var = tk.StringVar(value="Zatrzymany")
         ttk.Label(top, textvariable=self.status_var, foreground="blue").grid(row=6, column=0, columnspan=4, sticky=tk.W)
@@ -166,8 +170,8 @@ class TradingApp:
         cfg.risk.runtime_sec = runtime
         cfg.risk.position_sizing = self.sizing_var.get()
         cfg.risk.position_size_pct = pct
-        cfg.llm.enabled = self.llm_enabled_var.get()
         cfg.llm.api_key = self.apikey_var.get().strip()
+        cfg.llm.enabled = self.llm_enabled_var.get() or bool(cfg.llm.api_key)
         if mode == "testnet":
             cfg.exchange.testnet = True
         else:
@@ -216,6 +220,90 @@ class TradingApp:
         self.status_var.set("Zatrzymany")
         self.start_btn.config(state=tk.NORMAL)
         self.stop_btn.config(state=tk.DISABLED)
+
+    def test_api(self):
+        key = self.apikey_var.get().strip()
+        if not key:
+            messagebox.showwarning("Test API", "Wklej klucz API")
+            return
+        self.status_var.set("Testuję API...")
+        self.root.update()
+        # test LLM
+        import sys, os
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from config import CONFIG
+        from core.ai_overlay import AIOverlay
+        cfg = CONFIG
+        cfg.llm.api_key = key
+        cfg.llm.enabled = True
+        ai = AIOverlay(cfg)
+        prov, model = ai.detect()
+        msg = f"LLM: {ai.status()}\n"
+        # test exchange (public, no key needed)
+        try:
+            import asyncio
+            from core.exchange import ExchangeClient
+            ex_cfg = CONFIG.exchange
+            # use bybit testnet? just public mainnet for ping
+            ex_cfg.testnet = False
+            ex = ExchangeClient(ex_cfg)
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(ex.connect())
+            t = loop.run_until_complete(ex.fetch_ticker("BTC/USDT:USDT"))
+            msg += f"Giełda (Bybit): OK, BTC={t.get('last')}"
+            loop.run_until_complete(ex.close())
+        except Exception as e:
+            msg += f"Giełda: BŁĄD - {e}"
+        messagebox.showinfo("Test API", msg)
+        self.status_var.set("Zatrzymany")
+
+    def import_symbols(self):
+        self.status_var.set("Pobieram listę symboli...")
+        self.root.update()
+        import sys, os, asyncio
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from config import CONFIG
+        from core.exchange import ExchangeClient
+        ex_cfg = CONFIG.exchange
+        ex_cfg.testnet = False
+        ex = ExchangeClient(ex_cfg)
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(ex.connect())
+            syms = loop.run_until_complete(ex.list_usdt_perpetuals(limit=150))
+            loop.run_until_complete(ex.close())
+        except Exception as e:
+            messagebox.showerror("Import", f"Błąd: {e}")
+            self.status_var.set("Zatrzymany")
+            return
+        if not syms:
+            messagebox.showwarning("Import", "Brak symboli")
+            self.status_var.set("Zatrzymany")
+            return
+        # pokaż okno wyboru
+        self._show_symbol_picker(syms)
+
+    def _show_symbol_picker(self, syms):
+        win = tk.Toplevel(self.root)
+        win.title("Wybierz symbole")
+        win.geometry("400x500")
+        lb = tk.Listbox(win, selectmode=tk.MULTIPLE, height=25)
+        lb.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        for s in syms:
+            lb.insert(tk.END, s)
+        # domyślnie zaznacz popularne
+        popular = {"BTC/USDT:USDT","ETH/USDT:USDT","SOL/USDT:USDT","DOGE/USDT:USDT","XRP/USDT:USDT","PEPE/USDT:USDT","SHIB/USDT:USDT","WIF/USDT:USDT","BONK/USDT:USDT","ADA/USDT:USDT","AVAX/USDT:USDT","LINK/USDT:USDT","SUI/USDT:USDT","ARB/USDT:USDT","OP/USDT:USDT"}
+        for i, s in enumerate(syms):
+            if s in popular:
+                lb.selection_set(i)
+        def apply():
+            sel = [lb.get(i) for i in lb.curselection()]
+            if sel:
+                self.symbols_var.set(",".join(sel))
+            win.destroy()
+        ttk.Button(win, text="Zastosuj", command=apply).pack(pady=6)
 
 
     def _on_close(self):

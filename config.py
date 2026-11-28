@@ -27,8 +27,8 @@ class RiskConfig:
     position_sizing: str = "risk"
     position_size_pct: float = 0.25       # używane w trybie pct (25% kapitału na trade)
     auto_select: bool = True              # bot wybiera najlepszy sygnał z puli
-    min_confidence: float = 0.5          # min. pewność sygnału
-    warmup_sec: int = 120                 # faza analizy przed handlem (sekundy)
+    min_confidence: float = 0.3          # min. pewność sygnału (niższa = więcej trade'ów)
+    warmup_sec: int = 60                 # faza analizy przed handlem (sekundy)
     runtime_sec: int = 0                  # 0 = bez limitu czasu; >0 = stop po N sekundach
 
 
@@ -41,18 +41,18 @@ class StrategyConfig:
     rsi_period: int = 14
     atr_period: int = 14
     volume_sma: int = 20
-    entry_deviation_atr: float = 0.5
-    rsi_oversold: float = 30.0
-    rsi_overbought: float = 70.0
-    volume_spike_mult: float = 1.5
+    entry_deviation_atr: float = 0.3
+    rsi_oversold: float = 35.0
+    rsi_overbought: float = 65.0
+    volume_spike_mult: float = 1.2
     tp_atr_mult: float = 0.6
     sl_atr_mult: float = 0.5
     max_hold_bars: int = 10
     max_spread_bps: float = 5.0
     # breakout params
-    breakout_lookback: int = 20
-    breakout_tp_atr: float = 1.0
-    breakout_sl_atr: float = 0.6
+    breakout_lookback: int = 10
+    breakout_tp_atr: float = 0.8
+    breakout_sl_atr: float = 0.5
 
 
 @dataclass
@@ -83,7 +83,10 @@ class BotConfig:
     initial_capital: float = 500.0
     symbols: List[str] = field(default_factory=lambda: [
         "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT",
-        "DOGE/USDT:USDT", "XRP/USDT:USDT",
+        "DOGE/USDT:USDT", "XRP/USDT:USDT", "PEPE/USDT:USDT",
+        "SHIB/USDT:USDT", "WIF/USDT:USDT", "BONK/USDT:USDT",
+        "ADA/USDT:USDT", "AVAX/USDT:USDT", "LINK/USDT:USDT",
+        "SUI/USDT:USDT", "ARB/USDT:USDT", "OP/USDT:USDT",
     ])
     poll_interval_sec: float = 5.0
     candle_limit: int = 100

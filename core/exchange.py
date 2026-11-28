@@ -77,3 +77,23 @@ class ExchangeClient:
 
     async def fetch_my_trades(self, symbol, since=None, limit=50):
         return await self.exchange.fetch_my_trades(symbol, since=since, limit=limit)
+
+    async def list_usdt_perpetuals(self, limit=200):
+        """Zwraca listę aktywnych USDT perpetuali (unified symbols)."""
+        try:
+            await self.exchange.load_markets()
+        except Exception:
+            pass
+        out = []
+        for sym, m in (self.exchange.markets or {}).items():
+            if not m.get("active", True):
+                continue
+            if m.get("quote") != "USDT":
+                continue
+            if m.get("type") not in ("swap", "future"):
+                continue
+            if not m.get("linear", True):
+                continue
+            out.append(sym)
+        out = sorted(set(out))
+        return out[:limit]

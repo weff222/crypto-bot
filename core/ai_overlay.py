@@ -146,7 +146,8 @@ class AIOverlay:
             f"Pewność sygnału: {signal.confidence}\n"
             f"Powód sygnału: {signal.reason}\n"
             f"Kontekst: {context}\n"
-            "Zasady: skip jeśli ryzyko nieproporcjonalne lub rynek niepewny; adjust jeśli zmniejszyć rozmiar (size_mult<1). "
+            "Zasady: domyślnie TAKE. skip TYLKO jeśli ewidentne niebezpieczeństwo (np. ekstremalna zmienność, brak płynności). " \
+            "adjust jeśli zmniejszyć rozmiar. Preferuj działanie nad bezczynnością. "
             "Odpowiedz tylko JSON."
         )
 
