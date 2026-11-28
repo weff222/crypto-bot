@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Krypto Bot
+Comment=Bot tradingowy (paper/testnet) - Bybit futures
+Exec=/home/kacper/OpenBot/Agents/agent-b23f41a3-bb85-40dc-8ee8-935264838681/trading_bot/run.sh
+Path=/home/kacper/OpenBot/Agents/agent-b23f41a3-bb85-40dc-8ee8-935264838681/trading_bot
+Icon=utilities-terminal
+Type=Application
+Terminal=false
+Categories=Finance;Utility;
