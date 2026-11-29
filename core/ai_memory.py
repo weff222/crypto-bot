@@ -171,6 +171,8 @@ class AIMemory:
                 if log:
                     log(f"PAMIĘĆ AI: podsumowanie niedostępne ({e}) — zapisuję dane lokalnie.")
         if not isinstance(verdict, dict):
+            if ai is not None and log:
+                log("PAMIĘĆ AI: Gemini nie odpowiedział — zapisuję lokalny werdykt (liczby rundy).")
             verdict = _local_verdict(stats)
         else:
             verdict["source"] = getattr(ai, "provider", None) or "ai"

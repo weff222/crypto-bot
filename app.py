@@ -27,7 +27,7 @@ from config import (CONFIG, CURATED_SYMBOLS, CURATED_CRYPTO, CURATED_MEMES,
 from main import run_bot
 from core.ai_memory import AIMemory, DETAIL_LIMIT
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.3.1"
 SETTINGS_VERSION = 4  # zakładka zaawansowana + pamięć AI + parametry ryzyka
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".config", "kryptobot")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")

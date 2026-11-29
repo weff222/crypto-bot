@@ -1,10 +1,10 @@
-# Krypto Bot v1.4.0 — AI Trading z pamięcią rund (Linux)
+# Krypto Bot v1.3.1 — AI Trading z pamięcią rund (Linux)
 
 Bot do krótkoterminowego tradingu na kryptowalutach przez API Bybit.
 Domyślnie **paper trading** (wirtualny kapitał) — zero ryzyka prawdziwych środków.
 Testnet jest opcjonalny, a tryb LIVE jest zablokowany w kodzie.
 
-## Co nowego lokalnie (v1.4.0, nieopublikowane)
+## Co nowego w v1.3.1
 - **Zakładki zamiast instrukcji „3 kroki"**: „Sterowanie", „Ustawienia zaawansowane",
   „Pamięć AI". Wszystkie opcje z v1.2.2 i nowsze parametry są w jednym, działającym
   panelu (czas, warmup, strategia, ryzyko, rytm AI, źródło danych, monety).
@@ -29,7 +29,7 @@ Testnet jest opcjonalny, a tryb LIVE jest zablokowany w kodzie.
 - **Long/Short i dźwignia**: wybierzesz `Long + Short` albo `Tylko Long` oraz
   `1x (bez dźwigni)`, `2x` lub `3x`. Tryb LIVE pozostaje zablokowany.
 - **Prosty interfejs**: główne ustawienia w jednym miejscu, czytelna tabela pozycji
-  i log kupna/sprzedaży (w v1.4.0 zastąpiony zakładkami).
+  i log kupna/sprzedaży (w v1.3.1 zastąpiony zakładkami).
 
 ## Wynik backtestu (15m/1h, 3000 świec ≈ 31 dni, 6 symboli)
 ```
@@ -47,10 +47,10 @@ To wynik historyczny, nie gwarancja przyszłych zysków.
 - Warmup: 30 s, czas: bez limitu, plan: 4 trade'y/h
 
 ## Pobierz (Linux)
-Ostatnia opublikowana wersja: [v1.3.0](https://github.com/weff222/crypto-bot/releases/tag/v1.3.0)
-([AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.3.0/KryptoBot-x86_64.AppImage),
-[tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.3.0/KryptoBot-linux.tar.gz)).
-Zmiany v1.4.0 opisane powyżej są przygotowane lokalnie i **nie zostały jeszcze wypchnięte**.
+Ostatnia wersja: [v1.3.1](https://github.com/weff222/crypto-bot/releases/tag/v1.3.1)
+([AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.3.1/KryptoBot-x86_64.AppImage),
+[tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.3.1/KryptoBot-linux.tar.gz)).
+Poprzednia wersja: [v1.3.0](https://github.com/weff222/crypto-bot/releases/tag/v1.3.0).
 
 ## Uruchomienie aplikacji (Linux)
 ```bash

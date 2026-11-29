@@ -1,6 +1,6 @@
-# TODO - Krypto Bot v1.4.0 (lokalnie)
+# TODO - Krypto Bot v1.3.1
 
-## Lokalne zmiany po v1.3.0 (nieopublikowane)
+## Zmiany w v1.3.1 (wydanie)
 - **Nowy interfejs z zakładkami** (`app.py`): „Sterowanie", „Ustawienia zaawansowane",
   „Pamięć AI". Zniknęła bezmyślna instrukcja „3 kroki". W zakładce sterowania są tylko
   START/STOP, portfel, pozycje i log; wszystkie opcje trafiły do zakładki zaawansowanej.
@@ -22,9 +22,11 @@
   do skopiowania do czatu AI i możliwość wklejenia odpowiedzi z powrotem jako wpis.
   Pamięć można też usunąć pojedynczo albo wyczyścić.
 - Wyłącznik „Pamięć AI" w ustawieniach zaawansowanych; bez AI bot i tak zapisuje
-  lokalny, liczbowy werdykt (źródło `auto`).
-- Testy: `compileall`, `tests/test_risk.py`, konstrukcja GUI i zapis ustawień, 6 rund
-  pamięci z kompaktacją, 8-sekundowy run z zapisem werdyktu do pliku — przeszły.
+  lokalny, liczbowy werdykt (źródło `auto`). Werdykt rundy ma 45 s limitu, jedną ponowną
+  próbę i jest wywoływany nawet po backoffie po błędzie skanu; przy braku odpowiedzi
+  Gemini jest logowany fallback.
+- Testy: `compileall`, `tests/test_risk.py`, konstrukcja GUI i zapis ustawień, 7 rund
+  pamięci z kompaktacją przy 6. wpisie, 8-sekundowy run z zapisem werdyktu do pliku — przeszły.
 
 ## Zmiany w v1.3.0 (zweryfikowane i opublikowane)
 - `core/ai_trader.py`: nowy prompt wymaga od Gemini/OpenAI analizy **historii monety

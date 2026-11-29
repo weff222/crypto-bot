@@ -421,7 +421,21 @@ class AIOverlay:
             "szczegółowy i konkretny wpis do pamięci: kwoty, czasy, liczby, "
             "werdykt i wnioski na przyszłość. Odpowiadasz tylko JSON."
         )
-        obj = self.chat_json(prompt, system=system, max_tokens=1300)
+        # werdykt rundy jest ważny: próbujemy go nawet gdy wcześniejszy skan dostał backoff
+        prev_timeout = self.cfg.timeout_sec
+        prev_backoff = self._fail_until
+        self.cfg.timeout_sec = max(prev_timeout, 45)
+        obj = None
+        try:
+            for _attempt in range(2):  # API bywa niestabilny — jedna ponowna próba
+                self._fail_until = 0.0
+                obj = self.chat_json(prompt, system=system, max_tokens=1300)
+                if isinstance(obj, dict):
+                    break
+        finally:
+            self.cfg.timeout_sec = prev_timeout
+            self._fail_until = (0.0 if isinstance(obj, dict)
+                                else max(self._fail_until, prev_backoff))
         if not isinstance(obj, dict):
             return None
         return {
@@ -453,7 +467,20 @@ class AIOverlay:
         )
         system = ("Jesteś pamięcią bota tradingowego. Kompaktujesz notatki "
                   "bez utraty szczegółów. Odpowiadasz tylko JSON.")
-        obj = self.chat_json(prompt, system=system, max_tokens=1500)
+        prev_timeout = self.cfg.timeout_sec
+        prev_backoff = self._fail_until
+        self.cfg.timeout_sec = max(prev_timeout, 45)
+        obj = None
+        try:
+            for _attempt in range(2):
+                self._fail_until = 0.0
+                obj = self.chat_json(prompt, system=system, max_tokens=1500)
+                if isinstance(obj, dict):
+                    break
+        finally:
+            self.cfg.timeout_sec = prev_timeout
+            self._fail_until = (0.0 if isinstance(obj, dict)
+                                else max(self._fail_until, prev_backoff))
         if not isinstance(obj, dict):
             return None
         return {
