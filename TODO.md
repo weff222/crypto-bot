@@ -38,5 +38,5 @@
 - [ ] Zachowanie przy 5000 USDT i 8 pozycjach (większe rozmiary, margines).
 
 ## Status uploadu
-- Zmiany przygotowane lokalnie. **Nie publikowano** — czekam na zatwierdzenie użytkownika.
+- **Opublikowano v1.3.0**: https://github.com/weff222/crypto-bot/releases/tag/v1.3.0
 - Poprzednie wydanie: v1.2.2 (`aeff0cd`).
