@@ -21,3 +21,9 @@ Nie uploadować nowej wersji do momentu zatwierdzenia przez użytkownika.
 - Fallback do publicznego endpointu Coinbase (bez klucza) gdy Binance/Bybit padną.
   Plik: core/market_data.py (scrape_price), main.py (fallback w pętli tickerów).
 - Test: BTC=58658.98, 1000PEPE=0.003325, 1000BONK=0.002005 - OK.
+
+## Wyjaśnienie dla użytkownika
+- Strategia 15m generuje ~2-3 trade/godz. na 26 symboli. 17 min = 0 trade'ów to normalne.
+- Tryb demo (5m) daje więcej trade'ów (mniej dokładne, 5m przegrywa w backteście).
+- Pierwszy trade może pojawić się po 30-60 min.
+- AI skan co 30s (gdy brak sygnałów reguł) może zaproponować trade'y wcześniej (wymaga klucza).
