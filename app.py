@@ -232,10 +232,15 @@ class TradingApp:
                   wraplength=1000, justify=tk.LEFT).grid(
             row=5, column=0, columnspan=16, sticky=tk.W, padx=4)
 
+        self.plan_var = tk.StringVar(value="Plan: --")
+        ttk.Label(live, textvariable=self.plan_var, foreground="#6a1b9a",
+                  wraplength=1000, justify=tk.LEFT).grid(
+            row=6, column=0, columnspan=16, sticky=tk.W, padx=4)
+
         self.hint_var = tk.StringVar(value="")
         ttk.Label(live, textvariable=self.hint_var, foreground="#888",
                   wraplength=1000, justify=tk.LEFT).grid(
-            row=6, column=0, columnspan=16, sticky=tk.W, padx=4)
+            row=7, column=0, columnspan=16, sticky=tk.W, padx=4)
 
         self.prices_text = tk.Text(live, height=3, state=tk.DISABLED,
                                    font=("Consolas", 8), bg="#f7f7f7", relief=tk.FLAT)
@@ -400,6 +405,14 @@ class TradingApp:
                 txt = (f"Ostatni trade: {sym} {side} | wejście {lt.get('entry',0):.6g} | "
                        f"TP {lt.get('tp',0):.6g} SL {lt.get('sl',0):.6g} | OTWARTY")
             self.last_trade_var.set(txt)
+
+        # Plan
+        pt = st.get("plan_target", 0)
+        pd = st.get("plan_done", 0)
+        prm = st.get("plan_remaining_min", 0)
+        if pt:
+            self.plan_var.set(f"Plan: {pd}/{pt} trade'ów | zostało {prm:.0f} min | "
+                              f"{'W TYLE - AI działa agresywniej' if pd < pt * 0.5 and prm < pt * 20 else 'na czasie'}")
 
         if self.running and not st.get("trades"):
             self.hint_var.set("Strategia 15m: ~2-3 trade/godz. na 26 symboli. Pierwszy trade po 30-60 min. "

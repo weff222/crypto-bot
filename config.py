@@ -104,6 +104,7 @@ class BotConfig:
     log_dir: str = "logs"
     report_interval_sec: int = 180
     ai_scan_interval_sec: int = 20         # AI sam skanuje rynek, gdy brak sygnałów (agresywnie)
+    plan_trades_per_hour: int = 3          # ile trade'ów bot ma spróbować wykonać na godzinę (plan)
     ai_review_signals: bool = True          # AI ocenia sygnały z reguł
     demo_mode: bool = False                # tryb demo: 5m, luźniejsze progi, więcej trade'ów (mniej dokładne)
     max_new_positions_per_cycle: int = 2

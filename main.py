@@ -80,6 +80,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         "elapsed": 0.0, "cycle": 0, "signals": 0,
         "ai_status": "LLM wyłączony", "ai_comment": "", "last_signal": "",
         "last_trade": None, "growth_pct": 0.0,
+        "plan_target": 0, "plan_done": 0, "plan_remaining_min": 0,
         "start_ts": time.time(),
     })
 
@@ -144,6 +145,16 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     start_ts = time.time()
     warmup_end = start_ts + max(0, cfg.risk.warmup_sec)
     in_warmup = cfg.risk.warmup_sec > 0
+
+    # PLAN: ile trade'ów bot ma spróbować wykonać w ustawionym czasie
+    if cfg.risk.runtime_sec and cfg.risk.runtime_sec > 0:
+        plan_target = max(1, int(cfg.risk.runtime_sec / 3600.0 * cfg.plan_trades_per_hour))
+        plan_horizon = cfg.risk.runtime_sec
+    else:
+        plan_target = cfg.plan_trades_per_hour  # na godzinę, bez limitu
+        plan_horizon = 3600
+    L(f"PLAN: cel {plan_target} trade'ów w {'%ds' % cfg.risk.runtime_sec if cfg.risk.runtime_sec else 'godzinę'} "
+      f"({cfg.plan_trades_per_hour}/h). AI skan co {cfg.ai_scan_interval_sec}s.")
     if in_warmup:
         L(f"FAZA ANALIZY przez {cfg.risk.warmup_sec}s - zbieram dane, bez handlu.")
 
@@ -345,10 +356,16 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     and now - last_ai_scan >= cfg.ai_scan_interval_sec
                     and portfolio.open_count() < cfg.risk.max_open_positions):
                 last_ai_scan = now
-                # force trade jeśli od dłuższego czasu brak trade'ów
-                time_since_trade = now - (state.get("last_trade", {}).get("buy_ts") or state.get("start_ts", now))
-                force = (portfolio.open_count() == 0 and 
-                         (state.get("trades", 0) == 0 or time_since_trade > 300))
+                # plan: ile zostało czasu i trade'ów
+                elapsed = now - start_ts
+                remaining_sec = (cfg.risk.runtime_sec - elapsed) if cfg.risk.runtime_sec else (plan_horizon - (elapsed % plan_horizon))
+                remaining_sec = max(1, remaining_sec)
+                done = state.get("trades", 0)
+                behind = done < (plan_target * elapsed / max(plan_horizon, 1)) if cfg.risk.runtime_sec else (done < plan_target)
+                force = behind or (portfolio.open_count() == 0 and done == 0)
+                # dynamiczny interwał: jeśli w tyle, skanuj częściej
+                if behind:
+                    last_ai_scan = now - cfg.ai_scan_interval_sec // 2
                 snaps = []
                 for sym in cfg.symbols:
                     m = markets[sym]
@@ -370,6 +387,10 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     "max_open": cfg.risk.max_open_positions,
                     "day_pnl": portfolio.equity() - risk.day_start_equity,
                     "trades_today": risk.trades_today,
+                    "plan_target": plan_target,
+                    "plan_done": done,
+                    "remaining_min": remaining_sec / 60.0,
+                    "behind": behind,
                 }
                 positions_info = [{
                     "symbol": p.symbol, "side": p.side, "entry": p.entry,
@@ -430,6 +451,9 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
             closed = portfolio.closed_trades
             wins = sum(1 for t in closed if t.pnl > 0)
             equity = portfolio.equity()
+            elapsed = now - start_ts
+            remaining_sec = (cfg.risk.runtime_sec - elapsed) if cfg.risk.runtime_sec else (plan_horizon - (elapsed % plan_horizon))
+            remaining_sec = max(1, remaining_sec)
             state.update({
                 "equity": equity,
                 "cash": portfolio.cash,
@@ -438,6 +462,9 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                 "wins": wins,
                 "winrate": (wins / len(closed) * 100) if closed else 0.0,
                 "growth_pct": (equity - cfg.initial_capital) / cfg.initial_capital * 100,
+                "plan_target": plan_target,
+                "plan_done": state.get("trades", 0),
+                "plan_remaining_min": remaining_sec / 60.0,
                 "open_positions": [{
                     "symbol": p.symbol, "side": p.side, "entry": p.entry, "size": p.size,
                     "sl": p.stop_loss, "tp": p.take_profit, "bars": p.bars_held,

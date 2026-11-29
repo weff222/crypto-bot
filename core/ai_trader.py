@@ -54,6 +54,9 @@ class AITrader:
             f"otwarte={risk_info.get('open_count', 0)}/{risk_info.get('max_open', 10)}, "
             f"dzienny_pnl={risk_info.get('day_pnl', 0):+.2f}, "
             f"trades_dzis={risk_info.get('trades_today', 0)}\n"
+            f"PLAN: cel {risk_info.get('plan_target', 3)} trade'ów, zrobiono {risk_info.get('plan_done', 0)}, "
+            f"zostało {risk_info.get('remaining_min', 60):.0f} min, "
+            f"{'W TYLE - musisz działać!' if risk_info.get('behind') else 'na czasie'}\n"
             f"Otwarte pozycje: {pos}\n"
             f"Rynek (15m + trend 1h):\n" + "\n".join(lines)
         )
@@ -65,11 +68,13 @@ class AITrader:
         ctx = self.build_context(snapshots, positions, risk_info)
         must = ""
         if force:
-            must = ("\nWAŻNE: Od dłuższego czasu nie było żadnego trade'u. "
+            must = ("\nWAŻNE: Od dłuższego czasu nie było żadnego trade'u (lub plan jest w tyle). "
                     "MUSISZ zaproponować przynajmniej 1 trade, nawet z niższą pewnością. "
                     "Wybierz najlepszą dostępną okazję.\n")
         prompt = (
-            "Przeanalizuj poniższy rynek i zaproponuj 1-3 transakcje z najlepszym stosunkiem zysku do ryzyka TERAZ.\n\n"
+            f"Masz {risk_info.get('remaining_min', 60):.0f} minut i cel {risk_info.get('plan_target', 3)} trade'ów "
+            f"(zrobiono {risk_info.get('plan_done', 0)}). "
+            "Przeanalizuj rynek i zaproponuj 1-3 transakcje z najlepszym stosunkiem zysku do ryzyka TERAZ.\n\n"
             f"{ctx}\n\n"
             "Zasady:\n"
             "- ZAWSZE znajdź przynajmniej 1 okazję, jeśli jest jakikolwiek trend lub ruch. Nie zwracaj pustej listy bez powodu.\n"
