@@ -27,3 +27,9 @@ Nie uploadować nowej wersji do momentu zatwierdzenia przez użytkownika.
 - Tryb demo (5m) daje więcej trade'ów (mniej dokładne, 5m przegrywa w backteście).
 - Pierwszy trade może pojawić się po 30-60 min.
 - AI skan co 30s (gdy brak sygnałów reguł) może zaproponować trade'y wcześniej (wymaga klucza).
+
+## AI (Gemini) - agresywniejszy mózg
+- Prompt AI scan: zachęca do proponowania trade'ów (nie "lepiej nic niż szum").
+- AI scan co 20s, force trade gdy brak trade'ów >5 min.
+- Fallback modeli Gemini: jeśli lista modeli padnie, próbuje znane (gemini-2.0-flash itd.).
+- Wymaga klucza w GUI ("Mózg AI"). Bez klucza bot działa na regułach (15m, ~2-3 trade/godz).

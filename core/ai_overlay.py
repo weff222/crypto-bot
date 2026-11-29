@@ -83,6 +83,14 @@ class AIOverlay:
             except Exception as e:
                 self._last_error = f"{prov}: {e}"
                 model = None
+            if not model and prov == "gemini":
+                for fallback_model in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-2.5-flash", "gemini-2.0-flash-lite"):
+                    try:
+                        if self._probe_gemini(key, fallback_model):
+                            model = fallback_model
+                            break
+                    except Exception:
+                        pass
             if model:
                 self.provider, self.model = prov, model
                 self._detected = True
@@ -125,7 +133,16 @@ class AIOverlay:
         cands.sort(key=score, reverse=True)
         return cands[0]
 
-    def _detect_openai(self, key):
+    def _probe_gemini(self, key, model):
+        """Sprawdź czy model działa (minimalne zapytanie)."""
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        body = {"contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"maxOutputTokens": 5}}
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            resp = json.loads(r.read())
+        return bool(resp.get("candidates"))
         req = urllib.request.Request(
             "https://api.openai.com/v1/models",
             headers={"Authorization": f"Bearer {key}"},

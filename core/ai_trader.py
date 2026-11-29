@@ -11,9 +11,10 @@ log = logging.getLogger("ai_trader")
 SYSTEM_PROMPT = (
     "Jesteś doświadczonym traderem quant na rynku krypto futures (Bybit USDT perp). "
     "Handlujesz w trybie paper/testnet. Twoim celem jest dodatnia expectancy przy kontroli ryzyka. "
-    "Masz skanować rynek i wskazywać TYLKO wysokiej jakości okazje. "
+    "Masz skanować rynek i wskazywać okazje. Znajdź najlepsze 1-3 okazje i zaproponuj trade'y. "
     "Nie wymyślaj symboli spoza listy. Nie proponuj transakcji na symbolach, które już są otwarte. "
-    "Lepiej nie zaproponować nic, niż wejść w szum. Odpowiadasz wyłącznie poprawnym JSON."
+    "Preferuj akcję nad bezczynnością — zawsze spróbuj znaleźć przynajmniej 1 okazję. "
+    "Odpowiadasz wyłącznie poprawnym JSON."
 )
 
 SCHEMA = (
@@ -57,22 +58,27 @@ class AITrader:
             f"Rynek (15m + trend 1h):\n" + "\n".join(lines)
         )
 
-    def decide(self, snapshots, positions, risk_info):
+    def decide(self, snapshots, positions, risk_info, force=False):
         """Zwraca {'trades': [...], 'comment': str} albo None."""
         if not self.available():
             return None
         ctx = self.build_context(snapshots, positions, risk_info)
+        must = ""
+        if force:
+            must = ("\nWAŻNE: Od dłuższego czasu nie było żadnego trade'u. "
+                    "MUSISZ zaproponować przynajmniej 1 trade, nawet z niższą pewnością. "
+                    "Wybierz najlepszą dostępną okazję.\n")
         prompt = (
-            "Przeanalizuj poniższy rynek i zaproponuj maksymalnie 3 transakcje, "
-            "które mają najlepszy stosunek zysku do ryzyka TERAZ.\n\n"
+            "Przeanalizuj poniższy rynek i zaproponuj 1-3 transakcje z najlepszym stosunkiem zysku do ryzyka TERAZ.\n\n"
             f"{ctx}\n\n"
             "Zasady:\n"
-            "- long tylko gdy trend 1h nie jest spadkowy i widać popyt/odbicie; "
-            "short tylko gdy trend 1h nie jest wzrostowy i widać podaż/odbicie od góry.\n"
-            "- Preferuj wysoką zmienność (atr% > 0.15%) i wolumen > 1.2x średniej.\n"
-            "- Nie otwieraj pozycji pod prąd trendu 1h.\n"
-            "- size_pct to % equity na pozycję (2-15). hold_min to planowany czas trzymania.\n"
-            "- Jeśli nie ma dobrej okazji, zwróć pustą listę trades.\n"
+            "- ZAWSZE znajdź przynajmniej 1 okazję, jeśli jest jakikolwiek trend lub ruch. Nie zwracaj pustej listy bez powodu.\n"
+            "- long gdy trend 1h w górę i RSI < 60; short gdy trend 1h w dół i RSI > 40.\n"
+            "- Preferuj wysoką zmienność (atr% > 0.1%) i wolumen > 0.8x średniej.\n"
+            "- Nie otwieraj pod prąd silnego trendu 1h (ale cofnięcie w trendzie to OK).\n"
+            "- size_pct to % equity na pozycję (3-12). hold_min to planowany czas trzymania (15-120).\n"
+            "- Jeśli rynek jest kompletnie płaski (atr% < 0.05% i brak trendu), zwróć pustą listę.\n"
+            f"{must}"
             f"Zwróć TYLKO JSON w formacie: {SCHEMA}"
         )
         obj = self.overlay.chat_json(prompt, system=SYSTEM_PROMPT, max_tokens=800)

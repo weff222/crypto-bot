@@ -345,6 +345,10 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     and now - last_ai_scan >= cfg.ai_scan_interval_sec
                     and portfolio.open_count() < cfg.risk.max_open_positions):
                 last_ai_scan = now
+                # force trade jeśli od dłuższego czasu brak trade'ów
+                time_since_trade = now - (state.get("last_trade", {}).get("buy_ts") or state.get("start_ts", now))
+                force = (portfolio.open_count() == 0 and 
+                         (state.get("trades", 0) == 0 or time_since_trade > 300))
                 snaps = []
                 for sym in cfg.symbols:
                     m = markets[sym]
@@ -372,7 +376,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     "pnl": p.unrealized_pnl(prices.get(p.symbol, p.entry)),
                 } for p in portfolio.positions]
                 decision = await asyncio.to_thread(
-                    ai_trader.decide, snaps, positions_info, risk_info)
+                    ai_trader.decide, snaps, positions_info, risk_info, force)
                 if decision is not None:
                     state["ai_comment"] = decision.get("comment", "")
                     if decision.get("comment"):
