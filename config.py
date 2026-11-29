@@ -14,11 +14,33 @@ except ImportError:
     pass
 
 
+# Stała, wyselekcjonowana lista 20 instrumentów (15 monety + 5 memecoinów).
+# Nie importujemy już setek symboli — bot działa tylko na tej liście.
+CURATED_CRYPTO = [
+    "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "XRP/USDT:USDT",
+    "BNB/USDT:USDT", "ADA/USDT:USDT", "AVAX/USDT:USDT", "LINK/USDT:USDT",
+    "SUI/USDT:USDT", "LTC/USDT:USDT", "DOT/USDT:USDT", "NEAR/USDT:USDT",
+    "ATOM/USDT:USDT", "APT/USDT:USDT", "TIA/USDT:USDT",
+]
+
+CURATED_MEMES = [
+    "DOGE/USDT:USDT", "1000SHIB/USDT:USDT", "1000PEPE/USDT:USDT",
+    "1000BONK/USDT:USDT", "WIF/USDT:USDT",
+]
+
+CURATED_SYMBOLS = CURATED_CRYPTO + CURATED_MEMES
+
+# Akcje są tylko kontekstem dla AI (Yahoo Finance publiczne dane).
+# Nie handlujemy nimi — do handlu akcjami potrzebny byłby broker (np. Alpaca).
+CONTEXT_STOCKS = ["AAPL", "TSLA", "NVDA", "MSFT", "AMD"]
+
+
 @dataclass
 class RiskConfig:
     risk_per_trade: float = 0.005          # 0.5% kapitału ryzyka na trade
     daily_loss_limit: float = 0.03         # 3% dziennie -> kill switch
-    max_open_positions: int = 10
+    max_open_positions: int = 8            # kilka pozycji jednocześnie, ale z kontrolą marginesu
+    allow_short: bool = True               # long + short; False = tylko long
     max_drawdown: float = 0.12             # 12% od szczytu -> kill switch
     cooldown_after_loss_sec: int = 60      # pauza po stracie
     max_trades_per_day: int = 500
@@ -63,7 +85,7 @@ class ExchangeConfig:
     name: str = "bybit"
     market_type: str = "future"
     testnet: bool = True
-    leverage: int = 2
+    leverage: int = 1                      # 1x = zwykły handel bez dźwigni (2/3x opcjonalnie)
     api_key: str = field(default_factory=lambda: os.getenv("EXCHANGE_API_KEY", ""))
     api_secret: str = field(default_factory=lambda: os.getenv("EXCHANGE_API_SECRET", ""))
     api_password: str = field(default_factory=lambda: os.getenv("EXCHANGE_API_PASSWORD", ""))
@@ -85,15 +107,9 @@ class LLMConfig:
 class BotConfig:
     mode: str = "paper"
     initial_capital: float = 500.0
-    symbols: List[str] = field(default_factory=lambda: [
-        "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "XRP/USDT:USDT",
-        "DOGE/USDT:USDT", "LINK/USDT:USDT", "AVAX/USDT:USDT", "SUI/USDT:USDT",
-        "ADA/USDT:USDT", "OP/USDT:USDT", "ARB/USDT:USDT", "WIF/USDT:USDT",
-        "1000PEPE/USDT:USDT", "1000BONK/USDT:USDT", "BCH/USDT:USDT",
-        "DOT/USDT:USDT", "NEAR/USDT:USDT", "INJ/USDT:USDT", "SEI/USDT:USDT",
-        "LTC/USDT:USDT", "BNB/USDT:USDT", "MATIC/USDT:USDT", "ATOM/USDT:USDT",
-        "FIL/USDT:USDT", "APT/USDT:USDT", "LDO/USDT:USDT",
-    ])
+    symbols: List[str] = field(default_factory=lambda: list(CURATED_SYMBOLS))
+    context_stocks: List[str] = field(default_factory=lambda: list(CONTEXT_STOCKS))
+    use_world_context: bool = True         # Fear&Greed, CoinGecko, akcje, nagłówki news
     poll_interval_sec: float = 3.0          # jak często odświeżać ceny/stan
     candle_refresh_sec: float = 30.0        # jak często dociągać świece (15m -> 30s wystarczy)
     data_source: str = "binance"             # darmowe publiczne dane: "binance" (bez klucza) | "bybit"
@@ -104,10 +120,10 @@ class BotConfig:
     log_dir: str = "logs"
     report_interval_sec: int = 180
     ai_scan_interval_sec: int = 20         # AI sam skanuje rynek, gdy brak sygnałów (agresywnie)
-    plan_trades_per_hour: int = 3          # ile trade'ów bot ma spróbować wykonać na godzinę (plan)
+    plan_trades_per_hour: int = 4          # ile trade'ów bot ma spróbować wykonać na godzinę (plan)
     ai_review_signals: bool = True          # AI ocenia sygnały z reguł
     demo_mode: bool = False                # tryb demo: 5m, luźniejsze progi, więcej trade'ów (mniej dokładne)
-    max_new_positions_per_cycle: int = 2
+    max_new_positions_per_cycle: int = 3    # pozwól otworzyć kilka pozycji w jednym cyklu
     risk: RiskConfig = field(default_factory=RiskConfig)
     strategy: StrategyConfig = field(default_factory=StrategyConfig)
     exchange: ExchangeConfig = field(default_factory=ExchangeConfig)

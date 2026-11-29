@@ -1,22 +1,24 @@
-# Krypto Bot v1.2.1 — AI Trading (Linux)
+# Krypto Bot v1.3.0 — prosty AI Trading (Linux)
 
 Bot do krótkoterminowego tradingu na kryptowalutach przez API Bybit.
 Domyślnie **paper trading** (wirtualny kapitał) — zero ryzyka prawdziwych środków.
 Testnet jest opcjonalny, a tryb LIVE jest zablokowany w kodzie.
 
-## Co nowego w v1.2.1
-- **Nowa strategia TrendPullback 15m + filtr trendu 1h** — cofnięcie w kierunku
-  trendu, TP 4×ATR, SL 1×ATR, trailing stop po 1.5×ATR, time-exit 64 świece.
-- **Mózg AI**: bot sam skanuje rynek i proponuje transakcje, a przy każdym sygnale
-  reguł wysyła wyspecjalizowany prompt do Gemini/OpenAI. Model wykrywany automatycznie.
-  Brak klucza = bot działa dalej na regułach (twardy fallback).
-- **20 płynnych symboli** domyślnie (BTC, ETH, SOL, XRP, DOGE, LINK, AVAX, SUI,
-  ADA, OP, ARB, WIF, 1000PEPE, 1000BONK, BCH, DOT, NEAR, INJ, SEI, LTC).
-- **Responsywny GUI**: ceny live, tabela pozycji, winrate, status AI, kolorowe logi,
-  test API i import symboli w tle (GUI się nie zacina), auto-ustawienia.
-- **Mniej spamu błędów**: błędy per symbol logowane maks. raz na 60 s.
-- **Poprawione rozliczanie**: model marży futures (leverage), prowizje w PnL,
-  trailing stop, brak podwójnego zamykania pozycji.
+## Co nowego w v1.3.0
+- **Przemyślany prompt Gemini/OpenAI**: AI musi przeanalizować historię monety
+  (także dane z fazy warmup), sytuację na świecie, prawdopodobną przyczynę spadków
+  i to, czy cel zysku jest realny w dostępnym czasie. Trade bez uzasadnienia jest odrzucany.
+- **Kontekst świata**: Fear & Greed, CoinGecko (kapitalizacja, dominacja BTC,
+  zmiany 1h/24h/7d), akcje AAPL/TSLA/NVDA/MSFT/AMD i nagłówki CoinDesk/Yahoo.
+  Akcje są **tylko podglądem dla AI** — nie handlujemy nimi (do tego potrzebny broker).
+- **20 wyselekcjonowanych monet**: 15 głównych + 5 memecoinów
+  (DOGE, SHIB, PEPE, BONK, WIF). Usunięto import 827 symboli i pliki `symbols_*.txt`.
+- **Kilka pozycji naraz**: reguły, AI i plan czasu mogą otworzyć do 3 nowych pozycji
+  w jednym cyklu (limity marginesu i ryzyka nadal obowiązują).
+- **Long/Short i dźwignia**: wybierzesz `Long + Short` albo `Tylko Long` oraz
+  `1x (bez dźwigni)`, `2x` lub `3x`. Tryb LIVE pozostaje zablokowany.
+- **Prosty interfejs**: 3 kroki na górze, główne ustawienia w jednym miejscu,
+  dodatkowe opcje w osobnym oknie, czytelna tabela pozycji i log kupna/sprzedaży.
 
 ## Wynik backtestu (15m/1h, 3000 świec ≈ 31 dni, 6 symboli)
 ```
@@ -26,17 +28,17 @@ BTC pf=1.37 | ETH pf=2.52 | SOL pf=3.57 | XRP pf=1.60 | DOGE pf=1.34 | LINK pf=1
 To wynik historyczny, nie gwarancja przyszłych zysków.
 
 ## Konfiguracja domyślna
-- Giełda: Bybit USDT Perpetual (Futures), leverage 2x
+- Giełda: Bybit USDT Perpetual (Futures), leverage **1x (bez dźwigni)**
 - Kapitał: 500 USDT
-- Ryzyko: 0.5% / trade, limit dzienny 3%, max 10 pozycji, max drawdown 12%
+- Ryzyko: 0.5% / trade, limit dzienny 3%, max **8** pozycji, max drawdown 12%
+- Kierunek: **Long + Short** (w GUI można ustawić Tylko Long)
 - Interwał: 15m (sygnał) + 1h (trend)
-- Warmup: 30 s, czas: bez limitu
+- Warmup: 30 s, czas: bez limitu, plan: 4 trade'y/h
 
-## Pobierz (v1.2.1, Linux)
-- [KryptoBot-x86_64.AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.2.1/KryptoBot-x86_64.AppImage)
-  – uruchom bezpośrednio (wymaga FUSE; bez FUSE użyj `APPIMAGE_EXTRACT_AND_RUN=1`)
-- [KryptoBot-linux.tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.2.1/KryptoBot-linux.tar.gz)
-  – rozpakuj i uruchom `./KryptoBot` (szybki start, bez FUSE)
+## Pobierz (v1.3.0, Linux)
+Wydanie v1.3.0 nie zostało jeszcze opublikowane — po zatwierdzeniu pojawi się tutaj
+link do AppImage i archiwum `tar.gz`. Aktualna publiczna wersja to
+[v1.2.2](https://github.com/weff222/crypto-bot/releases/tag/v1.2.2).
 
 ## Uruchomienie aplikacji (Linux)
 ```bash
@@ -44,9 +46,10 @@ cd trading_bot
 ./run.sh
 # lub z menu aplikacji: "Krypto Bot"
 ```
-W GUI: wybierz tryb (paper/testnet), kapitał, symbole → **START**.
-Klucz Gemini/OpenAI wklej w pole „Klucz API” i zaznacz „Mózg AI”.
-Przycisk **Test API** sprawdza klucz i połączenie z Bybit.
+W GUI: wpisz kapitał, wybierz kierunek i dźwignię → **START**.
+Klucz Gemini/OpenAI wklej w pole klucza i zaznacz „Mózg AI”.
+Przycisk **Test AI** sprawdza klucz, **Wybierz monety** pokazuje tylko 20 dostępnych monet.
+Ustawienia dodatkowe (interwał, warmup, czas, %) są w osobnym oknie.
 
 ## Uruchomienie z CLI
 ```bash
@@ -54,6 +57,7 @@ pip install -r requirements.txt
 python main.py --mode paper --capital 500
 python main.py --mode paper --symbols BTC/USDT:USDT,ETH/USDT:USDT --runtime 600
 python main.py --mode paper --no-ai
+python main.py --mode paper --long-only --leverage 1   # bez shortów, bez dźwigni
 ```
 
 ## Backtest
@@ -82,12 +86,11 @@ trading_bot/
 │   ├── portfolio.py        # pozycje, marża, PnL
 │   ├── risk.py             # limity, sizing, kill switch
 │   ├── execution.py        # wejścia/wyjścia, trailing
-│   ├── ai_overlay.py       # LLM: ocena sygnałów
-│   └── ai_trader.py        # LLM: samodzielny skan rynku
+│   ├── ai_overlay.py       # LLM: wykrywanie modelu i JSON
+│   ├── ai_trader.py        # LLM: przemyślany skan rynku
+│   └── market_context.py   # świat: Fear&Greed, CoinGecko, akcje, newsy
 ├── strategies/
 │   └── trend_pullback.py   # strategia główna
-├── symbols_bybit.txt       # 827 USDT perpetuali
-├── symbols_all.txt         # krypto + akcje
 └── tests/
 ```
 

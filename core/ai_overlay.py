@@ -12,6 +12,16 @@ import urllib.request
 
 log = logging.getLogger("ai_overlay")
 
+# Modele, które w praktyce odpowiadają szybko i stabilnie. Nowe "gemini-4-*"
+# bywają przeciążone (503/429), więc wybieramy je dopiero na końcu.
+PREFERRED_GEMINI = (
+    "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest",
+    "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash",
+    "gemini-3.7-flash", "gemini-3.8-flash",
+)
+SKIP_GEMINI = ("gemma", "nano-banana", "banana", "omni", "lyria", "hydrogen",
+               "argon", "carbon", "neon")
+
 
 class AIOverlay:
     def __init__(self, cfg):
@@ -87,8 +97,7 @@ class AIOverlay:
                 self._last_error = f"{prov}: {e}"
                 model = None
             if not model and prov == "gemini":
-                for fallback_model in ("gemini-3.1-flash-lite", "gemini-flash-latest",
-                                       "gemini-3.5-flash", "gemini-3.8-flash"):
+                for fallback_model in PREFERRED_GEMINI:
                     try:
                         if self._probe_gemini(key, fallback_model):
                             model = fallback_model
@@ -122,6 +131,8 @@ class AIOverlay:
             if any(x in low for x in ("embedding", "aqa", "imagen", "veo", "image",
                                       "tts", "transcribe", "computer-use", "preview")):
                 continue
+            if any(x in low for x in SKIP_GEMINI):
+                continue
             # modele 2.x wycofane dla nowych użytkowników (API zwraca 404)
             if low.startswith("gemini-2."):
                 continue
@@ -142,21 +153,26 @@ class AIOverlay:
             return s
 
         cands.sort(key=score, reverse=True)
-        # sprawdź kilka najnowszych, weź pierwszy który faktycznie odpowiada
+        # Najpierw sprawdź sprawdzone, lekkie modele — to one realnie odpowiadają
+        # w darmowym limicie. Dopiero potem nowsze, jeśli te pierwsze padną.
+        for name in PREFERRED_GEMINI:
+            if name not in cands and name not in ("gemini-flash-latest",
+                                                  "gemini-3.1-flash-lite"):
+                continue
+            # Lekki model potrafi odpowiedzieć po dłuższym "zimnym" starcie —
+            # dajemy mu dwie szanse, zanim przejdziemy do cięższych modeli.
+            for _attempt in range(2):
+                try:
+                    if self._probe_gemini(key, name):
+                        return name
+                except Exception:
+                    continue
         for name in cands[:4]:
             try:
                 if self._probe_gemini(key, name):
                     return name
             except Exception:
                 continue
-        # pewny fallback: lekki model, który działa nawet gdy nowe są przeciążone
-        for name in ("gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3.5-flash"):
-            if name in cands or name in ("gemini-flash-latest", "gemini-3.1-flash-lite"):
-                try:
-                    if self._probe_gemini(key, name):
-                        return name
-                except Exception:
-                    continue
         return None
 
     def _probe_gemini(self, key, model):
@@ -167,7 +183,7 @@ class AIOverlay:
                                      "thinkingConfig": {"thinkingBudget": 0}}}
         data = json.dumps(body).encode()
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=6) as r:
+        with urllib.request.urlopen(req, timeout=10) as r:
             resp = json.loads(r.read())
         return bool(resp.get("candidates"))
 
@@ -213,7 +229,9 @@ class AIOverlay:
         if prov == "gemini":
             url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
                    f"{model}:generateContent?key={self.cfg.api_key}")
-            gen = {"temperature": self.cfg.temperature, "maxOutputTokens": max_tokens}
+            gen = {"temperature": self.cfg.temperature, "maxOutputTokens": max_tokens,
+                   # Bez długiego "myślenia" w tle — bot musi zdążyć w runtime.
+                   "thinkingConfig": {"thinkingBudget": 0}}
             if json_mode:
                 gen["responseMimeType"] = "application/json"
             body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen}

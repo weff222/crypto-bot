@@ -10,9 +10,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config import CONFIG, BotConfig
+from config import CONFIG, BotConfig, CURATED_SYMBOLS
 from core.exchange import ExchangeClient
 from core.market_data import MarketData
+from core.market_context import WorldContextCache, base_asset
 from core.portfolio import Portfolio
 from core.risk import RiskManager
 from core.execution import Executor
@@ -67,10 +68,12 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         cfg.strategy.trail_dist_atr = 0.8
         cfg.strategy.max_hold_bars = 24
         L("TRYB DEMO: 5m, luźniejsze progi.")
-    # limit symboli, żeby nie przekroczyć limitów API źródła danych
-    if len(cfg.symbols) > 40:
-        L(f"UWAGA: {len(cfg.symbols)} symboli -> ograniczam do 40 (limity API).")
-        cfg.symbols = cfg.symbols[:40]
+    # Bot działa tylko na wyselekcjonowanej liście (max 20). Koniec z importem 827 symboli.
+    cfg.symbols = [s for s in (cfg.symbols or []) if s in CURATED_SYMBOLS][:20]
+    if not cfg.symbols:
+        cfg.symbols = list(CURATED_SYMBOLS[:20])
+    if not getattr(cfg, "context_stocks", None):
+        cfg.context_stocks = []
     state = state if state is not None else {}
     state.update({
         "running": True, "stop": False, "mode": cfg.mode,
@@ -84,8 +87,12 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         "start_ts": time.time(),
     })
 
+    direction = "LONG + SHORT" if cfg.risk.allow_short else "TYLKO LONG"
     L(f"Start bota | tryb={cfg.mode} | kapitał={cfg.initial_capital} USDT | "
       f"symboli={len(cfg.symbols)} | TF={cfg.strategy.timeframe} / trend {cfg.strategy.htf_timeframe}")
+    L(f"Handel: {direction} | dźwignia {cfg.exchange.leverage}x "
+      f"({'bez dźwigni' if cfg.exchange.leverage <= 1 else 'z dźwignią'}) | "
+      f"max {cfg.risk.max_open_positions} pozycji")
     L(f"Strategia: TrendPullback (TP {cfg.strategy.tp_atr_mult}xATR, SL {cfg.strategy.sl_atr_mult}xATR, "
       f"trailing po {cfg.strategy.trail_activate_atr}xATR)")
     L("Plan: po fazie analizy bot otwiera trade w kierunku trendu. "
@@ -95,6 +102,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     risk = RiskManager(cfg, portfolio)
     ai = AIOverlay(cfg)
     ai_trader = AITrader(cfg, ai)
+    world_ctx = WorldContextCache(ttl_sec=300)
     exchange = ExchangeClient(cfg.exchange)
     try:
         await exchange.connect()
@@ -102,6 +110,21 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         L(f"BŁĄD połączenia z giełdą: {e}")
         state["running"] = False
         return
+
+    if cfg.mode != "paper" and cfg.exchange.leverage > 1:
+        for sym in cfg.symbols:
+            await exchange.set_leverage(cfg.exchange.leverage, sym)
+
+    # Kontekst świata dla AI: sentymant, CoinGecko, akcje i nagłówki (tylko do analizy).
+    world = {}
+    if getattr(cfg, "use_world_context", True):
+        try:
+            world = await asyncio.to_thread(
+                world_ctx.get, cfg.symbols, cfg.context_stocks, True)
+            L("Kontekst świata: " + world.get("summary", "brak danych")[:200])
+        except Exception as e:
+            L(f"Kontekst świata niedostępny: {e}")
+            world = {"summary": "brak danych zewnętrznych", "coin_stats": {}, "news": []}
 
     # źródło danych: darmowe publiczne API (Binance) bez klucza, żeby nie uderzać w limity Bybit
     data_exchange = None
@@ -177,6 +200,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     last_ai_scan = 0.0
     last_warmup_log = 0.0
     last_no_signal_log = 0.0
+    last_world_refresh = time.time()
     ind_cache = {}
     atrs = {}
 
@@ -193,6 +217,37 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
             "vol_ratio": (last["volume"] / vs) if vs else 0.0,
             "spread_bps": m.spread_bps(),
             "chg1h": m.htf_change_pct(),
+        }
+
+    def history_info(m):
+        """Podsumowanie całej historii, którą bot zebrał także w fazie warmup."""
+        candles = (m.candles or [])[-300:]
+        if len(candles) < 5:
+            return {}
+        closes = [float(c["close"]) for c in candles]
+        first, last = closes[0], closes[-1]
+        hi, lo = max(closes), min(closes)
+        if first <= 0 or last <= 0:
+            return {}
+        steps = [(closes[i] / closes[i - 1] - 1.0) * 100.0
+                 for i in range(1, len(closes)) if closes[i - 1] > 0]
+        greens = sum(1 for c in candles if float(c["close"]) >= float(c["open"]))
+        vols = [float(c.get("volume") or 0) for c in candles]
+        avg_vol = sum(vols) / len(vols) if vols else 0
+        recent_vol = (sum(vols[-5:]) / 5) if len(vols) >= 5 else avg_vol
+        return {
+            "bars": len(candles),
+            "high": hi,
+            "low": lo,
+            "change": (last / first - 1.0) * 100.0,
+            "drawdown": (last / hi - 1.0) * 100.0,
+            "recovery": (last / lo - 1.0) * 100.0,
+            "green_ratio": greens / len(candles),
+            "max_up": max(steps) if steps else 0.0,
+            "max_down": min(steps) if steps else 0.0,
+            "last8": "".join("+" if c["close"] >= c["open"] else "-"
+                             for c in candles[-8:]),
+            "vol_recent": (recent_vol / avg_vol) if avg_vol > 0 else 1.0,
         }
 
     def cap_size(size, price):
@@ -225,6 +280,17 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     }
                 break
             risk.reset_day_if_needed()
+
+            # 0) odśwież kontekst świata co 5 minut (nie blokuje pętli AI)
+            if (getattr(cfg, "use_world_context", True)
+                    and now - last_world_refresh >= 300):
+                last_world_refresh = now
+                try:
+                    world = await asyncio.to_thread(
+                        world_ctx.get, cfg.symbols, cfg.context_stocks, True)
+                    L("AI kontekst świata: " + world.get("summary", "brak danych")[:160])
+                except Exception as e:
+                    log_err("world", f"kontekst świata: {e}")
 
             # 1) ceny live - jeden zbiorczy request (Binance public)
             try:
@@ -345,7 +411,8 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                         log_err(f"strat:{sym}", f"strategia {sym}: {e}")
                         sig = None
                     signaled_candle[sym] = cur_ts.get(sym)
-                    if sig and sig.confidence >= cfg.risk.min_confidence:
+                    if (sig and sig.confidence >= cfg.risk.min_confidence
+                            and (cfg.risk.allow_short or sig.side == "long")):
                         signals.append((sig, sym, strat.name))
 
             # log "brak sygnału" co 5 min, żeby użytkownik widział że bot żyje
@@ -408,8 +475,9 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                           f"sprzedaż przy {sig.take_profit:.6g} ({pct_plan:+.2f}%) "
                           f"[{sname}] {sig.reason}")
 
-            # 8) mózg AI: sam szuka okazji, gdy reguły nic nie dały
-            if (not in_warmup and executed == 0 and ai_trader.available()
+            # 8) mózg AI: dokłada przemyślane pozycje, gdy reguły nie zapełniły limitu
+            if (not in_warmup and executed < cfg.max_new_positions_per_cycle
+                    and ai_trader.available()
                     and now - last_ai_scan >= cfg.ai_scan_interval_sec
                     and portfolio.open_count() < cfg.risk.max_open_positions):
                 last_ai_scan = now
@@ -437,6 +505,8 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                         "ema_slow": ind["ema_slow"][-1] or prices[sym],
                         "vol_ratio": mi["vol_ratio"], "trend": mi["trend"],
                         "chg1h": mi["chg1h"], "spread_bps": mi["spread_bps"],
+                        "history": history_info(m),
+                        "cg": (world.get("coin_stats") or {}).get(base_asset(sym), {}),
                     })
                 risk_info = {
                     "equity": portfolio.equity(), "cash": portfolio.cash,
@@ -448,6 +518,10 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     "plan_done": done,
                     "remaining_min": remaining_sec / 60.0,
                     "behind": behind,
+                    "allow_short": cfg.risk.allow_short,
+                    "leverage": cfg.exchange.leverage,
+                    "runtime_sec": cfg.risk.runtime_sec,
+                    "world": world,
                 }
                 positions_info = [{
                     "symbol": p.symbol, "side": p.side, "entry": p.entry,
@@ -468,6 +542,10 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                         if not price or atr <= 0:
                             continue
                         side = t["side"]
+                        if side == "short" and not cfg.risk.allow_short:
+                            continue
+                        if t.get("analysis"):
+                            L(f"AI ANALIZA {sym}: {t['analysis'][:180]}")
                         if side == "long":
                             sl = price - cfg.strategy.sl_atr_mult * atr
                             tp = price + cfg.strategy.tp_atr_mult * atr
@@ -499,8 +577,9 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                             L(f"AI WEJŚCIE {side.upper()} {sym} @ {price:.6g} size={size:.6f} "
                               f"hold~{t['hold_min']:.0f}min | {t['reason']}")
 
-            # 8b) plan czasu: jak reguły i AI nic nie otworzyły, wejdź w kierunku trendu
-            if not in_warmup and executed == 0 and portfolio.open_count() < cfg.risk.max_open_positions:
+            # 8b) plan czasu: uzupełnia brakujące pozycje, gdy reguły/AI otworzyły za mało
+            if (not in_warmup and executed < cfg.max_new_positions_per_cycle
+                    and portfolio.open_count() < cfg.risk.max_open_positions):
                 elapsed_trade = now - warmup_end
                 due = int(max(0.0, elapsed_trade) / pace) + 1
                 if cfg.risk.runtime_sec:
@@ -528,6 +607,8 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                             side = "short"
                         else:
                             side = mom
+                        if side == "short" and not cfg.risk.allow_short:
+                            side = "long"
                         # nie wchodź pod prąd świeżego ruchu (to łapało stop na szumie)
                         agree = side == mom or abs(chg) < 0.08
                         score = abs(chg) + (0.6 if agree else 0.0) + (0.25 if trend != 0 else 0.0)
@@ -602,10 +683,12 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                 "plan_target": plan_target,
                 "plan_done": opened_n,
                 "plan_remaining_min": remaining_sec / 60.0,
+                "max_open": cfg.risk.max_open_positions,
                 "open_positions": [{
                     "symbol": p.symbol, "side": p.side, "entry": p.entry, "size": p.size,
                     "sl": p.stop_loss, "tp": p.take_profit, "bars": p.bars_held,
                     "trail": p.trail_active, "strategy": p.strategy,
+                    "opened_at": p.opened_at,
                     "pnl": p.unrealized_pnl(prices.get(p.symbol, p.entry)),
                 } for p in portfolio.positions],
                 "prices": prices,
@@ -678,6 +761,9 @@ def main():
     p.add_argument("--warmup", type=int, default=None)
     p.add_argument("--runtime", type=int, default=None)
     p.add_argument("--no-ai", action="store_true")
+    p.add_argument("--long-only", action="store_true", help="Wyłącz shorty")
+    p.add_argument("--leverage", type=int, choices=[1, 2, 3], default=None,
+                   help="Dźwignia: 1 = bez dźwigni")
     p.add_argument("--demo", action="store_true", help="Tryb demo: 5m, luźniejsze progi")
     args = p.parse_args()
 
@@ -695,6 +781,10 @@ def main():
         cfg.risk.runtime_sec = args.runtime
     if args.no_ai:
         cfg.llm.enabled = False
+    if args.long_only:
+        cfg.risk.allow_short = False
+    if args.leverage is not None:
+        cfg.exchange.leverage = args.leverage
     if args.demo:
         cfg.demo_mode = True
     cfg.exchange.testnet = (args.mode == "testnet")

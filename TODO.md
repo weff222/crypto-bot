@@ -1,31 +1,42 @@
-# TODO - Krypto Bot v1.2.2
+# TODO - Krypto Bot v1.3.0
 
-## Naprawione w tej rundzie (zweryfikowane)
-- `main.py`: plan czasu otwiera trade zaraz po fazie analizy, gdy reguły i AI nic nie dały
-  (wcześniej bot potrafił przejść cały `runtime` bez ani jednego wejścia).
-- `core/ai_overlay.py`: wykrywanie modelu Gemini wybiera **nowsze modele i sprawdza je probe'em**.
-  Stary `gemini-2.5-flash` zwraca HTTP 404 ("no longer available") — to była główna przyczyna
-  niedziałającego mózgu AI. Działa `gemini-3.1-flash-lite`; 3.5/3.8 były chwilowo przeciążone (503).
-- `core/ai_overlay.py`: dodany brakujący `_detect_openai` (kod był martwy po `return` w `_probe_gemini`).
-- `core/ai_overlay.py`: ponowna detekcja modelu po 404 i po 60s przy braku modelu.
-- `core/execution.py` + `core/portfolio.py`: time-exit zależny od czasu (hold_sec) z 3 przedłużeniami,
-  zamykanie zysku >0.08% po opłatach.
-- `core/risk.py`: przy kapitale 50 USDT sygnał jest podbijany do min. 5 USDT notional, jeśli margines pozwala.
-- `app.py`: GUI pokazuje godzinę kupna i planowaną/actualną sprzedaż, %, kwotę USDT i powód.
+## Zmiany w tej rundzie (zweryfikowane)
+- `core/ai_trader.py`: nowy prompt wymaga od Gemini/OpenAI analizy **historii monety
+  (również danych z warmup)**, **sytuacji na świecie**, **prawdopodobnej przyczyny
+  spadków** i **realności zysku w dostępnym czasie**. Trade bez uzasadnienia jest odrzucany.
+- `core/market_context.py` (nowy plik): Fear & Greed, CoinGecko (kapitalizacja,
+  dominacja, zmiany 1h/24h/7d), akcje AAPL/TSLA/NVDA/MSFT/AMD (tylko kontekst)
+  oraz nagłówki CoinDesk/Yahoo. Kontekst jest cache'owany na 5 minut.
+- `config.py` + `app.py`: usunięto import 827 symboli i pliki `symbols_bybit.txt` /
+  `symbols_all.txt`. Zostało **20 wyselekcjonowanych monet**: 15 głównych + 5 memecoinów
+  (DOGE, SHIB, PEPE, BONK, WIF). Wybór tylko z tej listy.
+- `app.py`: prosty interfejs — 3 kroki na górze, kierunek (Long+Short / Tylko Long),
+  dźwignia (1x bez / 2x / 3x), akcje jako podgląd, dodatkowe ustawienia w osobnym oknie.
+  Usunięto przyciski „Importuj symbole” i „Wszystkie (827)”.
+- `main.py`: kilka pozycji naraz (reguły + AI + plan uzupełniają do 3 nowych w cyklu),
+  blokada shortów przy „Tylko Long”, ustawianie dźwigni na testnet, kontekst świata
+  w promptach i historia świec w snapshotach AI.
+- `core/ai_overlay.py`: wybór sprawdzonych modeli (pierwszy `gemini-3.1-flash-lite`),
+  pomijanie niestabilnych modeli `gemini-4-*`, `thinkingBudget=0` przy wywołaniach —
+  dzięki temu AI zdąża odpowiedzieć w krótkim runtime.
 
 ## Testy wykonane
-- `python3 -m py_compile` wszystkich plików — OK.
+- `python3 -m compileall -q .` — OK.
 - `python3 tests/test_risk.py` — ALL TESTS PASSED.
-- Bot bez AI (50 USDT, 3 symbole, 75s, demo): 1 trade PLAN, zamknięty, raport OK.
-- Bot z AI (50 USDT, 3 symbole, 90s, demo): wykryty `gemini-3.1-flash-lite`,
-  1 trade PLAN + 1 trade AI, raport OK, bez tracebacka.
-- GUI konstruuje się poprawnie (Tk), wersja 1.2.2.
+- `core.market_context.fetch_world_context()` — pobrał 20 monet, 5 akcji, 6 nagłówków.
+- GUI (Tk, DISPLAY=:0) — konstruuje się, domyślnie 20 monet, long+short, 1x.
+- Bot 100s, 5 monet, AI: PLAN + AI (SOL long) — 2 otwarte pozycje, log `AI ANALIZA`
+  z historią/światem/realnością zysku, bez tracebacka.
+- Bot 60s, 3 monety, long-only, 2x — tylko pozycja LONG, bez błędów.
+- Bezpośredni test `AITrader.decide()` — Gemini zwrócił 2 tradesy z polami
+  `history_check`, `world_check`, `drop_cause`, `profitability`.
 
 ## Do sprawdzenia
-- [ ] Dłuższy run (3600s) na 3-26 symbolach — stabilność i realny PnL.
-- [ ] Czy nowe modele Gemini (3.5/3.8) wracają po przeciążeniu — auto detekcja to obsłuży.
-- [ ] Zachowanie przy 5000 USDT i 26 symbolach (większe rozmiary pozycji).
+- [ ] Dłuższy run (3600s) na pełnych 20 monetach — stabilność i realny PnL.
+- [ ] Czy nowe modele Gemini (3.5/3.8) są teraz stabilne — detekcja wraca do nich,
+      gdy sprawdzone modele zawiodą.
+- [ ] Zachowanie przy 5000 USDT i 8 pozycjach (większe rozmiary, margines).
 
 ## Status uploadu
-- Zmiany zacommitowane lokalnie. Build AppImage + tar.gz zbudowany lokalnie.
-- Publikacja na GitHub wymaga zatwierdzenia / dostępu do konta `weff222`.
+- Zmiany przygotowane lokalnie. **Nie publikowano** — czekam na zatwierdzenie użytkownika.
+- Poprzednie wydanie: v1.2.2 (`aeff0cd`).
