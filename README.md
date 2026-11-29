@@ -1,10 +1,10 @@
-# Krypto Bot v1.2.0 — AI Trading (Linux)
+# Krypto Bot v1.2.1 — AI Trading (Linux)
 
 Bot do krótkoterminowego tradingu na kryptowalutach przez API Bybit.
 Domyślnie **paper trading** (wirtualny kapitał) — zero ryzyka prawdziwych środków.
 Testnet jest opcjonalny, a tryb LIVE jest zablokowany w kodzie.
 
-## Co nowego w v1.2.0
+## Co nowego w v1.2.1
 - **Nowa strategia TrendPullback 15m + filtr trendu 1h** — cofnięcie w kierunku
   trendu, TP 4×ATR, SL 1×ATR, trailing stop po 1.5×ATR, time-exit 64 świece.
 - **Mózg AI**: bot sam skanuje rynek i proponuje transakcje, a przy każdym sygnale
@@ -32,10 +32,10 @@ To wynik historyczny, nie gwarancja przyszłych zysków.
 - Interwał: 15m (sygnał) + 1h (trend)
 - Warmup: 30 s, czas: bez limitu
 
-## Pobierz (v1.2.0, Linux)
-- [KryptoBot-x86_64.AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.2.0/KryptoBot-x86_64.AppImage)
+## Pobierz (v1.2.1, Linux)
+- [KryptoBot-x86_64.AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.2.1/KryptoBot-x86_64.AppImage)
   – uruchom bezpośrednio (wymaga FUSE; bez FUSE użyj `APPIMAGE_EXTRACT_AND_RUN=1`)
-- [KryptoBot-linux.tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.2.0/KryptoBot-linux.tar.gz)
+- [KryptoBot-linux.tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.2.1/KryptoBot-linux.tar.gz)
   – rozpakuj i uruchom `./KryptoBot` (szybki start, bez FUSE)
 
 ## Uruchomienie aplikacji (Linux)

@@ -279,7 +279,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
             # 6) wskaźniki + sygnały tylko na nowej świecy
             signals = []
             # adaptacyjne progi: jeśli długo bez trade'a, luźniej
-            time_since_trade = now - (state.get("last_trade", {}).get("buy_ts") or start_ts)
+            time_since_trade = now - ((state.get("last_trade") or {}).get("buy_ts") or start_ts)
             if time_since_trade > 1800:
                 cfg.strategy.rsi_pullback_long = 50.0
                 cfg.strategy.rsi_pullback_short = 50.0
@@ -549,6 +549,7 @@ def main():
     p.add_argument("--warmup", type=int, default=None)
     p.add_argument("--runtime", type=int, default=None)
     p.add_argument("--no-ai", action="store_true")
+    p.add_argument("--demo", action="store_true", help="Tryb demo: 5m, luźniejsze progi")
     args = p.parse_args()
 
     cfg = CONFIG
@@ -565,6 +566,8 @@ def main():
         cfg.risk.runtime_sec = args.runtime
     if args.no_ai:
         cfg.llm.enabled = False
+    if args.demo:
+        cfg.demo_mode = True
     cfg.exchange.testnet = (args.mode == "testnet")
 
     asyncio.run(run_bot(cfg))

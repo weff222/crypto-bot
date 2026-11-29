@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import CONFIG
 from main import run_bot
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".config", "kryptobot")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 
