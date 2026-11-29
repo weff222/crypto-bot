@@ -164,6 +164,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     last_report = 0.0
     last_ai_scan = 0.0
     last_warmup_log = 0.0
+    last_no_signal_log = 0.0
     ind_cache = {}
     atrs = {}
 
@@ -277,6 +278,26 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
 
             # 6) wskaźniki + sygnały tylko na nowej świecy
             signals = []
+            # adaptacyjne progi: jeśli długo bez trade'a, luźniej
+            time_since_trade = now - (state.get("last_trade", {}).get("buy_ts") or start_ts)
+            if time_since_trade > 1800:
+                cfg.strategy.rsi_pullback_long = 50.0
+                cfg.strategy.rsi_pullback_short = 50.0
+                cfg.strategy.volume_spike_mult = 0.5
+                cfg.strategy.near_ema_atr = 1.0
+                cfg.strategy.min_atr_pct = 0.0003
+            elif time_since_trade > 900:
+                cfg.strategy.rsi_pullback_long = 48.0
+                cfg.strategy.rsi_pullback_short = 52.0
+                cfg.strategy.volume_spike_mult = 0.6
+                cfg.strategy.near_ema_atr = 0.8
+                cfg.strategy.min_atr_pct = 0.0005
+            else:
+                cfg.strategy.rsi_pullback_long = 45.0
+                cfg.strategy.rsi_pullback_short = 55.0
+                cfg.strategy.volume_spike_mult = 0.8
+                cfg.strategy.near_ema_atr = 0.5
+                cfg.strategy.min_atr_pct = 0.0008
             for sym in cfg.symbols:
                 m = markets[sym]
                 if not m.candles:
@@ -298,7 +319,11 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     if sig and sig.confidence >= cfg.risk.min_confidence:
                         signals.append((sig, sym, strat.name))
 
-            # 7) egzekucja sygnałów reguł
+            # log "brak sygnału" co 5 min, żeby użytkownik widział że bot żyje
+            if not signals and not in_warmup and (now - last_no_signal_log) > 300:
+                last_no_signal_log = now
+                L(f"Skanuję {len(cfg.symbols)} symboli — brak sygnału (trend 1h + RSI pullback + volume). "
+                  f"Ostatni trade: {state.get('trades',0)} łącznie. Czekam...")
             executed = 0
             if not in_warmup and signals:
                 signals.sort(key=lambda x: x[0].confidence, reverse=True)
