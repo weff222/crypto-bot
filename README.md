@@ -1,10 +1,21 @@
-# Krypto Bot v1.3.0 — prosty AI Trading (Linux)
+# Krypto Bot v1.4.0 — AI Trading z pamięcią rund (Linux)
 
 Bot do krótkoterminowego tradingu na kryptowalutach przez API Bybit.
 Domyślnie **paper trading** (wirtualny kapitał) — zero ryzyka prawdziwych środków.
 Testnet jest opcjonalny, a tryb LIVE jest zablokowany w kodzie.
 
-## Co nowego w v1.3.0
+## Co nowego lokalnie (v1.4.0, nieopublikowane)
+- **Zakładki zamiast instrukcji „3 kroki"**: „Sterowanie", „Ustawienia zaawansowane",
+  „Pamięć AI". Wszystkie opcje z v1.2.2 i nowsze parametry są w jednym, działającym
+  panelu (czas, warmup, strategia, ryzyko, rytm AI, źródło danych, monety).
+- **Pamięć AI**: po każdej rundzie Gemini wystawia werdykt, czy przy tej kwocie i w tym
+  czasie opłacało się inwestować. Wnioski zapisują się lokalnie i bot czyta je na początku
+  kolejnej rundy. Przy 6. wpisie poprzednie 5 są kompaktowane do jednej szczegółowej notatki.
+  W zakładce „Pamięć AI" można przejrzeć wnioski, skopiować cały kontekst do czatu AI
+  i wkleić jego odpowiedź z powrotem.
+- Wyłącznik pamięci i AI w ustawieniach zaawansowanych; tryb LIVE dalej zablokowany.
+
+## Co było w v1.3.0 (opublikowane)
 - **Przemyślany prompt Gemini/OpenAI**: AI musi przeanalizować historię monety
   (także dane z fazy warmup), sytuację na świecie, prawdopodobną przyczynę spadków
   i to, czy cel zysku jest realny w dostępnym czasie. Trade bez uzasadnienia jest odrzucany.
@@ -17,8 +28,8 @@ Testnet jest opcjonalny, a tryb LIVE jest zablokowany w kodzie.
   w jednym cyklu (limity marginesu i ryzyka nadal obowiązują).
 - **Long/Short i dźwignia**: wybierzesz `Long + Short` albo `Tylko Long` oraz
   `1x (bez dźwigni)`, `2x` lub `3x`. Tryb LIVE pozostaje zablokowany.
-- **Prosty interfejs**: 3 kroki na górze, główne ustawienia w jednym miejscu,
-  dodatkowe opcje w osobnym oknie, czytelna tabela pozycji i log kupna/sprzedaży.
+- **Prosty interfejs**: główne ustawienia w jednym miejscu, czytelna tabela pozycji
+  i log kupna/sprzedaży (w v1.4.0 zastąpiony zakładkami).
 
 ## Wynik backtestu (15m/1h, 3000 świec ≈ 31 dni, 6 symboli)
 ```
@@ -35,10 +46,11 @@ To wynik historyczny, nie gwarancja przyszłych zysków.
 - Interwał: 15m (sygnał) + 1h (trend)
 - Warmup: 30 s, czas: bez limitu, plan: 4 trade'y/h
 
-## Pobierz (v1.3.0, Linux)
-Wydanie v1.3.0 nie zostało jeszcze opublikowane — po zatwierdzeniu pojawi się tutaj
-link do AppImage i archiwum `tar.gz`. Aktualna publiczna wersja to
-[v1.2.2](https://github.com/weff222/crypto-bot/releases/tag/v1.2.2).
+## Pobierz (Linux)
+Ostatnia opublikowana wersja: [v1.3.0](https://github.com/weff222/crypto-bot/releases/tag/v1.3.0)
+([AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.3.0/KryptoBot-x86_64.AppImage),
+[tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.3.0/KryptoBot-linux.tar.gz)).
+Zmiany v1.4.0 opisane powyżej są przygotowane lokalnie i **nie zostały jeszcze wypchnięte**.
 
 ## Uruchomienie aplikacji (Linux)
 ```bash
@@ -46,10 +58,10 @@ cd trading_bot
 ./run.sh
 # lub z menu aplikacji: "Krypto Bot"
 ```
-W GUI: wpisz kapitał, wybierz kierunek i dźwignię → **START**.
-Klucz Gemini/OpenAI wklej w pole klucza i zaznacz „Mózg AI”.
+W GUI: zakładka „Ustawienia zaawansowane" → kapitał, kierunek i dźwignia → powrót
+do „Sterowania" → **START**. Klucz Gemini/OpenAI wklej w pole klucza i zaznacz „Mózg AI".
 Przycisk **Test AI** sprawdza klucz, **Wybierz monety** pokazuje tylko 20 dostępnych monet.
-Ustawienia dodatkowe (interwał, warmup, czas, %) są w osobnym oknie.
+Po zatrzymaniu rundy (STOP albo koniec czasu) werdykt AI trafia do zakładki „Pamięć AI".
 
 ## Uruchomienie z CLI
 ```bash

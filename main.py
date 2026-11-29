@@ -19,6 +19,7 @@ from core.risk import RiskManager
 from core.execution import Executor
 from core.ai_overlay import AIOverlay
 from core.ai_trader import AITrader
+from core.ai_memory import AIMemory
 from strategies.trend_pullback import TrendPullback
 from indicators import compute_all, trend_from_htf
 from reporting import compute_metrics, format_report
@@ -84,6 +85,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         "ai_status": "LLM wyłączony", "ai_comment": "", "last_signal": "",
         "last_trade": None, "growth_pct": 0.0,
         "plan_target": 0, "plan_done": 0, "plan_remaining_min": 0,
+        "ai_memory_count": 0, "ai_memory_last": None,
         "start_ts": time.time(),
     })
 
@@ -102,8 +104,20 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     risk = RiskManager(cfg, portfolio)
     ai = AIOverlay(cfg)
     ai_trader = AITrader(cfg, ai)
+    memory = AIMemory()
+    use_memory = bool(getattr(cfg, "use_ai_memory", True))
+    memory_context = memory.context_text() if (ai.enabled and use_memory) else ""
+    if memory_context:
+        L(f"Pamięć AI: {memory.summary()['count']} wpisów z poprzednich rund — "
+          "AI zaczyna analizę od tych wniosków.")
     world_ctx = WorldContextCache(ttl_sec=300)
     exchange = ExchangeClient(cfg.exchange)
+    # wartości potrzebne do werdyktu po rundzie — muszą istnieć też przy wczesnym błędzie
+    world = {}
+    start_ts = time.time()
+    plan_target = 0
+    opened_n = 0
+    write_memory = None
     try:
         await exchange.connect()
     except Exception as e:
@@ -203,6 +217,53 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     last_world_refresh = time.time()
     ind_cache = {}
     atrs = {}
+
+    def write_memory():
+        """Werdykt Gemini po rundzie + lokalny zapis wniosków do następnej rundy."""
+        if not use_memory:
+            return
+        try:
+            closed = list(portfolio.closed_trades)
+            wins = sum(1 for t in closed if t.pnl > 0)
+            eq = portfolio.equity()
+            details = []
+            for t in closed:
+                entry = t.entry or 0
+                exit_px = t.exit_price or entry
+                pct = ((exit_px - entry) / entry * 100 if t.side == "long"
+                       else (entry - exit_px) / entry * 100) if entry else 0.0
+                details.append({
+                    "symbol": t.symbol, "side": t.side, "pnl": t.pnl, "pct": pct,
+                    "duration_sec": max(0.0, (t.closed_at or time.time()) - (t.opened_at or time.time())),
+                    "reason": t.exit_reason or t.strategy or t.ai_reason or "",
+                })
+            stats = {
+                "start": time.strftime("%Y-%m-%d %H:%M", time.localtime(start_ts)),
+                "end": time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time())),
+                "end_ts": time.time(),
+                "duration_sec": time.time() - start_ts,
+                "capital": cfg.initial_capital, "final_equity": eq,
+                "pnl": sum(t.pnl for t in closed),
+                "pnl_pct": ((eq - cfg.initial_capital) / cfg.initial_capital * 100
+                            if cfg.initial_capital else 0.0),
+                "trades": len(closed),
+                "wins": wins,
+                "winrate": (wins / len(closed) * 100) if closed else 0.0,
+                "open_at_end": len(portfolio.positions),
+                "plan": f"{opened_n}/{plan_target}",
+                "mode": cfg.mode,
+                "direction": "LONG+SHORT" if cfg.risk.allow_short else "LONG",
+                "leverage": cfg.exchange.leverage,
+                "symbols": len(cfg.symbols),
+                "world": (world or {}).get("summary", ""),
+                "trades_detail": details,
+            }
+            entry = memory.record(stats, ai if ai.enabled else None, log=L)
+            state["ai_memory_count"] = memory.summary()["count"]
+            state["ai_memory_last"] = entry
+            state["ai_memory_context"] = memory.context_text()
+        except Exception as e:
+            L(f"PAMIĘĆ AI: nie zapisano wniosków: {e}")
 
     def market_info(sym, ind):
         m = markets[sym]
@@ -523,6 +584,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     "runtime_sec": cfg.risk.runtime_sec,
                     "max_hold_min": cfg.risk.max_hold_min,
                     "world": world,
+                    "memory": memory_context,
                 }
                 positions_info = [{
                     "symbol": p.symbol, "side": p.side, "entry": p.entry,
@@ -738,6 +800,8 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         L(f"BŁĄD KRYTYCZNY: {e}")
     finally:
         state["running"] = False
+        if write_memory is not None:
+            write_memory()
         try:
             await exchange.close()
         except Exception:

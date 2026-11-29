@@ -123,6 +123,7 @@ class BotConfig:
     ai_scan_interval_sec: int = 20         # AI sam skanuje rynek, gdy brak sygnałów (agresywnie)
     plan_trades_per_hour: int = 4          # ile trade'ów bot ma spróbować wykonać na godzinę (plan)
     ai_review_signals: bool = True          # AI ocenia sygnały z reguł
+    use_ai_memory: bool = True              # werdykt po rundzie + nauka na kolejną
     demo_mode: bool = False                # tryb demo: 5m, luźniejsze progi, więcej trade'ów (mniej dokładne)
     max_new_positions_per_cycle: int = 3    # pozwól otworzyć kilka pozycji w jednym cyklu
     risk: RiskConfig = field(default_factory=RiskConfig)

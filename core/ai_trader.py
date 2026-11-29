@@ -20,6 +20,8 @@ SYSTEM_PROMPT = (
     "NIE losuj symboli. Najpierw analizujesz historię każdego kandydata, sytuację na świecie "
     "i to, czy cel zysku jest osiągalny w dostępnym czasie. "
     "Jeśli nie masz danych o przyczynie spadku, napisz wprost 'brak danych' — nie zmyślaj newsów. "
+    "Zawsze zacznij od lektury pamięci poprzednich rund i zastosuj jej wnioski — "
+    "to ma realnie podnosić winrate, nie być tylko opisem. "
     "Odpowiadasz wyłącznie poprawnym JSON, bez markdownu."
 )
 
@@ -89,7 +91,13 @@ class AITrader:
 
         direction = ("LONG + SHORT" if risk_info.get("allow_short", True) else "TYLKO LONG")
         lev = risk_info.get("leverage", 1)
+        memory = str(risk_info.get("memory") or "").strip()
+        memory_block = (
+            "PAMIĘĆ POPRZEDNICH RUND (czytaj pierwszą i sumuj jej wnioski z obecną sytuacją):\n"
+            + memory[:4200] + "\n\n" if memory else ""
+        )
         return (
+            memory_block +
             f"Portfel: equity={risk_info.get('equity', 0):.2f} USDT, "
             f"cash={risk_info.get('cash', 0):.2f}, "
             f"otwarte={risk_info.get('open_count', 0)}/{risk_info.get('max_open', 8)}, "
@@ -147,7 +155,10 @@ class AITrader:
             f"hold_min (max {max_hold:.0f} min) przy podanym ATR i zmienności. "
             "Jeśli wymagany ruch jest nierealny, odrzuć monetę i napisz to w 'skipped'.\n"
             "5. Nie powtarzaj otwartych symboli. Nie losuj — wybierz najlepszy stosunek "
-            "jakości analizy do ryzyka. Maks. 1 pozycja na bardzo podobną monetę.\n\n"
+            "jakości analizy do ryzyka. Maks. 1 pozycja na bardzo podobną monetę.\n"
+            "6. Jeśli pamięć poprzednich rund jest podana, dodaj jej wnioski do oceny: "
+            "kwoty, czasy i werdykty z poprzednich rund mają zmienić wybór monety, "
+            "rozmiaru i czasu trwania. Jeśli sytuacja się powtarza, nie powtarzaj błędu.\n\n"
             "ZASADY:\n"
             "- Long przy trendzie w górę lub odbiciu z wyraźnego dołka; short przy trendzie "
             "w dół lub odrzuceniu oporu. Nie wchodź pod prąd bez powodu.\n"

@@ -372,3 +372,93 @@ class AIOverlay:
         mult = max(0.0, min(2.0, mult))
         reason = str(obj.get("reason", ""))[:160]
         return {"action": action, "size_mult": mult, "reason": reason or "AI bez komentarza"}
+
+    # ---------- pamięć rund (werdykt i kompaktacja) ----------
+    def summarize_round(self, stats, memory_context=""):
+        """Werdykt Gemini: czy w tym przedziale czasu warto było inwestować."""
+        from core.ai_memory import ROUND_SCHEMA
+
+        s = stats if isinstance(stats, dict) else {}
+        trades = s.get("trades_detail") or []
+        trade_lines = []
+        for t in trades[:12]:
+            if not isinstance(t, dict):
+                continue
+            trade_lines.append(
+                f"- {t.get('symbol', '?')} {str(t.get('side', ''))}, "
+                f"PnL={float(t.get('pnl', 0) or 0):+.2f} USDT "
+                f"({float(t.get('pct', 0) or 0):+.2f}%), "
+                f"czas={float(t.get('duration_sec', 0) or 0):.0f}s, "
+                f"powód={str(t.get('reason', ''))[:90]}"
+            )
+        prompt = (
+            f"RUNDĘ ROZEGRANO: {s.get('start', '?')} -> {s.get('end', '?')} "
+            f"(czas {float(s.get('duration_sec', 0) or 0)/60:.1f} min).\n"
+            f"KAPITAŁ: {float(s.get('capital', 0) or 0):.2f} USDT, "
+            f"końcowy equity {float(s.get('final_equity', 0) or 0):.2f}, "
+            f"wynik {float(s.get('pnl', 0) or 0):+.2f} USDT "
+            f"({float(s.get('pnl_pct', 0) or 0):+.2f}%).\n"
+            f"TRANSAKCJE: {int(s.get('trades', 0))}, winrate "
+            f"{float(s.get('winrate', 0) or 0):.1f}%, "
+            f"otwarte na koniec {int(s.get('open_at_end', 0))}.\n"
+            f"USTAWIENIA: {s.get('mode', '?')} | {s.get('direction', '?')} | "
+            f"{s.get('leverage', 1)}x | {s.get('symbols', 0)} monet | "
+            f"plan {s.get('plan', '?')}.\n"
+            f"RYNEK: {str(s.get('world', ''))[:500] or 'brak danych zewnętrznych'}.\n"
+            f"SZCZEGÓŁY TRANSAKCJI:\n" + ("\n".join(trade_lines) if trade_lines else "- brak transakcji") + "\n\n"
+            f"POPRZEDNIA PAMIĘĆ (wnioski z wcześniejszych rund):\n"
+            f"{str(memory_context or '')[:4200] or '- brak wcześniejszych wpisów'}\n\n"
+            "Zadanie: oceń, czy w TYM przedziale czasu opłacało się inwestować — "
+            "nie tylko patrz na PnL, ale też na kwotę, czas, liczbę transakcji, "
+            "winrate, realność TP i to, czy rynek dawał okazje. Skoreluj wnioski "
+            "z poprzednią pamięcią: co się potwierdziło, co się zmieniło. "
+            "Napisz konkretne zasady, które mają podnieść winrate w kolejnej rundzie. "
+            "Nie zmyślaj danych, których nie ma w podsumowaniu.\n"
+            f"Zwróć TYLKO JSON: {ROUND_SCHEMA}"
+        )
+        system = (
+            "Jesteś analitykiem tradingu krypto. Podsumowujesz rundę w jeden, "
+            "szczegółowy i konkretny wpis do pamięci: kwoty, czasy, liczby, "
+            "werdykt i wnioski na przyszłość. Odpowiadasz tylko JSON."
+        )
+        obj = self.chat_json(prompt, system=system, max_tokens=1300)
+        if not isinstance(obj, dict):
+            return None
+        return {
+            "worth_it": bool(obj.get("worth_it", False)),
+            "verdict": str(obj.get("verdict") or "NIE WARTO")[:60],
+            "score": max(0.0, min(10.0, float(obj.get("score", 5) or 5))),
+            "analysis": str(obj.get("analysis", ""))[:700],
+            "lessons": [str(x)[:200] for x in (obj.get("lessons") or [])[:4] if str(x).strip()],
+            "next_rules": str(obj.get("next_rules", ""))[:400],
+            "text": str(obj.get("text", ""))[:1400],
+        }
+
+    def compact_memories(self, notes):
+        """Sklei kilka szczegółowych wpisów w jeden — bez utraty konkretów."""
+        items = [str(n)[:1400] for n in (notes or []) if str(n).strip()][:6]
+        if not items:
+            return None
+        prompt = (
+            "Masz kilka szczegółowych wpisów z poprzednich rund tradingu. "
+            "Połącz je w JEDEN tak samo szczegółowy wpis do pamięci: zachowaj "
+            "kwoty, czasy, liczbę transakcji, winrate, PnL oraz wszystkie wnioski. "
+            "Nie skracaj do ogólników typu 'było dobrze' — każda liczba i "
+            "każda konkretna zasada ma zostać. Nie wymyślaj nowych danych.\n\n"
+            + "\n\n---\n\n".join(items)
+            + "\n\nZwróć TYLKO JSON: "
+            '{"text":"max 1400 zn. - jedna, szczegółowa notatka",'
+            '"verdict":"PODSUMOWANIE","lessons":["max 180 zn."],'
+            '"next_rules":"max 300 zn."}'
+        )
+        system = ("Jesteś pamięcią bota tradingowego. Kompaktujesz notatki "
+                  "bez utraty szczegółów. Odpowiadasz tylko JSON.")
+        obj = self.chat_json(prompt, system=system, max_tokens=1500)
+        if not isinstance(obj, dict):
+            return None
+        return {
+            "text": str(obj.get("text", ""))[:1400],
+            "verdict": "PODSUMOWANIE",
+            "lessons": [str(x)[:200] for x in (obj.get("lessons") or [])[:4]],
+            "next_rules": str(obj.get("next_rules", ""))[:400],
+        }

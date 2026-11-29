@@ -1,12 +1,30 @@
-# TODO - Krypto Bot v1.3.0
+# TODO - Krypto Bot v1.4.0 (lokalnie)
 
 ## Lokalne zmiany po v1.3.0 (nieopublikowane)
-- W oknie głównym są teraz widoczne: czas działania, warmup i **maks. czas pozycji**
-  (`0` = AI decyduje w ramach czasu bota). AI nie może przekroczyć ustawionego limitu.
-- W „Ustawieniach dodatkowych" dodano: cel trade'ów na godzinę, częstotliwość skanu AI,
-  maks. liczbę nowych pozycji na cykl i maks. liczbę otwartych pozycji.
-- Wszystkie nowe pola są zapisywane w `~/.config/kryptobot/settings.json`.
-- Naprawiono błąd układu okna „Ustawienia dodatkowe" (widgety użytkowały złego rodzica).
+- **Nowy interfejs z zakładkami** (`app.py`): „Sterowanie", „Ustawienia zaawansowane",
+  „Pamięć AI". Zniknęła bezmyślna instrukcja „3 kroki". W zakładce sterowania są tylko
+  START/STOP, portfel, pozycje i log; wszystkie opcje trafiły do zakładki zaawansowanej.
+- W „Ustawieniach zaawansowanych" działają **wszystkie** opcje, także te z v1.2.2:
+  tryb, kapitał, kierunek, dźwignia, interwał, warmup, czas działania, pozycjonowanie,
+  % kapitału, odświeżanie, AI, klucz, tryb demo, monety, dane o świecie i akcje.
+  Dodatkowo: ryzyko/trade, dzienny limit straty, min. R:R, TP/SL (xATR), źródło danych,
+  cel trade'ów/h, skan AI, max nowych/cykl, max otwartych, maks. czas pozycji
+  (`0` = AI decyduje w granicach rundy). Wszystko zapisuje się w `settings.json`.
+- **Pamięć AI** (`core/ai_memory.py`, nowy plik): po każdej rundzie Gemini wystawia
+  werdykt, czy przy danej kwocie i w danym czasie warto było inwestować (kwota, czas,
+  liczba trade'ów, winrate, PnL, realność TP). Wpisy zapisują się lokalnie w
+  `~/.config/kryptobot/ai_memory.json` — nie trzeba nic importować ręcznie.
+- Bot czyta pamięć **na początku** każdej następnej rundy (`core/ai_trader.py`) i ma
+  obowiązek uwzględnić wnioski przy wyborze monety, rozmiaru i czasu pozycji.
+- Przy 6. wpisie Gemini skleja poprzednie 5 w **jedną, równie szczegółową
+  notatkę** (`AIOverlay.compact_memories`) — pamięć nie rośnie w nieskończoność.
+- Zakładka „Pamięć AI": lista wpisów, szczegóły (kwota/czas/wnioski), gotowy prompt
+  do skopiowania do czatu AI i możliwość wklejenia odpowiedzi z powrotem jako wpis.
+  Pamięć można też usunąć pojedynczo albo wyczyścić.
+- Wyłącznik „Pamięć AI" w ustawieniach zaawansowanych; bez AI bot i tak zapisuje
+  lokalny, liczbowy werdykt (źródło `auto`).
+- Testy: `compileall`, `tests/test_risk.py`, konstrukcja GUI i zapis ustawień, 6 rund
+  pamięci z kompaktacją, 8-sekundowy run z zapisem werdyktu do pliku — przeszły.
 
 ## Zmiany w v1.3.0 (zweryfikowane i opublikowane)
 - `core/ai_trader.py`: nowy prompt wymaga od Gemini/OpenAI analizy **historii monety
