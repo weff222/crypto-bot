@@ -64,11 +64,9 @@ class RiskManager:
         reward_dist = abs(signal.take_profit - signal.entry)
         if risk_dist <= 0:
             return False, "risk_dist=0", 0.0
-        # odrzuć zbyt ciasny stop (szum)
-        if risk_dist / signal.entry < 0.001:
-            return False, "stop zbyt ciasny", 0.0
+        # (usunięto filtr "zbyt ciasny stop" - dla crypto ATR jest mały względem ceny)
         rr = reward_dist / risk_dist
-        if rr < self.cfg.min_rr:
+        if rr < self.cfg.min_rr - 1e-9:
             return False, f"R:R {rr:.2f} < {self.cfg.min_rr}", 0.0
 
         sizing = self.cfg.position_sizing

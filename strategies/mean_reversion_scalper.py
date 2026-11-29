@@ -39,9 +39,9 @@ class MeanReversionScalper(StrategyBase):
 
         volume_ok = vol >= cfg.volume_spike_mult * vol_sma
 
-        # LONG: cena poniżej EMA o X*ATR, RSI oversold, volume spike
         dev = price - ema_s
-        if dev < -cfg.entry_deviation_atr * atr and rsi < cfg.rsi_oversold and volume_ok:
+        # LONG: cena poniżej EMA, RSI poniżej progu, volume OK
+        if price < ema_s and rsi < cfg.rsi_oversold and volume_ok:
             sl = price - cfg.sl_atr_mult * atr
             tp = price + cfg.tp_atr_mult * atr
             return Signal(
@@ -53,8 +53,8 @@ class MeanReversionScalper(StrategyBase):
                 confidence=0.6,
             )
 
-        # SHORT: cena powyżej EMA o X*ATR, RSI overbought, volume spike
-        if dev > cfg.entry_deviation_atr * atr and rsi > cfg.rsi_overbought and volume_ok:
+        # SHORT: cena powyżej EMA, RSI powyżej progu, volume OK
+        if price > ema_s and rsi > cfg.rsi_overbought and volume_ok:
             sl = price + cfg.sl_atr_mult * atr
             tp = price - cfg.tp_atr_mult * atr
             return Signal(

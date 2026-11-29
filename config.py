@@ -18,17 +18,17 @@ except ImportError:
 class RiskConfig:
     risk_per_trade: float = 0.005          # 0.5% kapitału na trade (tryb risk)
     daily_loss_limit: float = 0.03        # 3% dziennie
-    max_open_positions: int = 5
+    max_open_positions: int = 10
     max_drawdown: float = 0.10
-    cooldown_after_loss_sec: int = 60
-    max_trades_per_day: int = 500
-    min_rr: float = 1.2
+    cooldown_after_loss_sec: int = 0
+    max_trades_per_day: int = 2000
+    min_rr: float = 1.0
     # pozycjonowanie: "risk" (0.5% ryzyka) | "pct" (X% kapitału) | "full" (całość na najlepszy sygnał)
     position_sizing: str = "risk"
     position_size_pct: float = 0.25       # używane w trybie pct (25% kapitału na trade)
     auto_select: bool = True              # bot wybiera najlepszy sygnał z puli
-    min_confidence: float = 0.3          # min. pewność sygnału (niższa = więcej trade'ów)
-    warmup_sec: int = 60                 # faza analizy przed handlem (sekundy)
+    min_confidence: float = 0.0          # min. pewność sygnału (0 = wszystkie)
+    warmup_sec: int = 30                 # faza analizy przed handlem (sekundy)
     runtime_sec: int = 0                  # 0 = bez limitu czasu; >0 = stop po N sekundach
 
 
@@ -41,13 +41,13 @@ class StrategyConfig:
     rsi_period: int = 14
     atr_period: int = 14
     volume_sma: int = 20
-    entry_deviation_atr: float = 0.3
-    rsi_oversold: float = 35.0
-    rsi_overbought: float = 65.0
-    volume_spike_mult: float = 1.2
-    tp_atr_mult: float = 0.6
-    sl_atr_mult: float = 0.5
-    max_hold_bars: int = 10
+    entry_deviation_atr: float = 0.1
+    rsi_oversold: float = 45.0
+    rsi_overbought: float = 55.0
+    volume_spike_mult: float = 0.8
+    tp_atr_mult: float = 0.5
+    sl_atr_mult: float = 0.4
+    max_hold_bars: int = 5
     max_spread_bps: float = 5.0
     # breakout params
     breakout_lookback: int = 10
