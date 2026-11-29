@@ -24,9 +24,12 @@ def normalize_candle(raw) -> Dict:
 
 
 class MarketData:
-    def __init__(self, exchange: ExchangeClient, symbol: str, timeframe: str, limit: int = 100):
+    def __init__(self, exchange: ExchangeClient, symbol: str, timeframe: str, limit: int = 100,
+                 data_exchange: Optional[ExchangeClient] = None):
         self.exchange = exchange
+        self.data_exchange = data_exchange or exchange
         self.symbol = symbol
+        self.data_symbol = symbol
         self.timeframe = timeframe
         self.limit = limit
         self.candles: List[Dict] = []
@@ -40,15 +43,33 @@ class MarketData:
 
     async def refresh_candles(self):
         async with self._lock:
-            raw = await self.exchange.fetch_ohlcv(self.symbol, self.timeframe, self.limit)
-            self.candles = [normalize_candle(r) for r in raw]
-            self.last_candle_refresh = time.time()
+            for ex, sym in ((self.data_exchange, self.data_symbol),
+                            (self.exchange, self.symbol)):
+                if ex is None:
+                    continue
+                try:
+                    raw = await ex.fetch_ohlcv(sym, self.timeframe, self.limit)
+                    self.candles = [normalize_candle(r) for r in raw]
+                    self.last_candle_refresh = time.time()
+                    return
+                except Exception as e:
+                    log.debug("candles %s via %s failed: %s", self.symbol, sym, e)
+            self.last_error = "no candles"
 
     async def refresh_htf(self, htf_timeframe: str, limit: int = 400):
         async with self._lock:
-            raw = await self.exchange.fetch_ohlcv(self.symbol, htf_timeframe, limit)
-            self.htf_candles = [normalize_candle(r) for r in raw]
-            self.last_htf_refresh = time.time()
+            for ex, sym in ((self.data_exchange, self.data_symbol),
+                            (self.exchange, self.symbol)):
+                if ex is None:
+                    continue
+                try:
+                    raw = await ex.fetch_ohlcv(sym, htf_timeframe, limit)
+                    self.htf_candles = [normalize_candle(r) for r in raw]
+                    self.last_htf_refresh = time.time()
+                    return
+                except Exception as e:
+                    log.debug("htf %s via %s failed: %s", self.symbol, sym, e)
+            self.last_error = "no htf"
 
     async def refresh(self):
         """Pełne odświeżenie (kompatybilność / backtest)."""

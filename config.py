@@ -94,7 +94,8 @@ class BotConfig:
         "LTC/USDT:USDT",
     ])
     poll_interval_sec: float = 3.0          # jak często odświeżać ceny/stan
-    candle_refresh_sec: float = 10.0        # jak często dociągać świece
+    candle_refresh_sec: float = 30.0        # jak często dociągać świece (15m -> 30s wystarczy)
+    data_source: str = "binance"             # darmowe publiczne dane: "binance" (bez klucza) | "bybit"
     htf_refresh_sec: float = 300.0          # jak często odświeżać trend 1h
     candle_limit: int = 300
     htf_limit: int = 400

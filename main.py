@@ -52,6 +52,10 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
             L(f"UWAGA {msg}")
 
     cfg.validate()
+    # limit symboli, żeby nie przekroczyć limitów API źródła danych
+    if len(cfg.symbols) > 40:
+        L(f"UWAGA: {len(cfg.symbols)} symboli -> ograniczam do 40 (limity API).")
+        cfg.symbols = cfg.symbols[:40]
     state = state if state is not None else {}
     state.update({
         "running": True, "stop": False, "mode": cfg.mode,
@@ -80,7 +84,22 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         state["running"] = False
         return
 
-    markets = {s: MarketData(exchange, s, cfg.strategy.timeframe, cfg.candle_limit) for s in cfg.symbols}
+    # źródło danych: darmowe publiczne API (Binance) bez klucza, żeby nie uderzać w limity Bybit
+    data_exchange = None
+    if getattr(cfg, "data_source", "binance") == "binance":
+        try:
+            from core.exchange import ExchangeClient as _EC
+            from config import ExchangeConfig
+            dc = ExchangeConfig(name="binance", market_type="future", testnet=False)
+            data_exchange = _EC(dc)
+            await data_exchange.connect()
+            L("Dane rynkowe: Binance public (bez klucza API, wyższe limity).")
+        except Exception as e:
+            L(f"Binance data source niedostępny ({e}) -> używam Bybit.")
+            data_exchange = None
+
+    markets = {s: MarketData(exchange, s, cfg.strategy.timeframe, cfg.candle_limit,
+                             data_exchange=data_exchange) for s in cfg.symbols}
     strategies = {s: [TrendPullback(cfg.strategy)] for s in cfg.symbols}
     executor = Executor(cfg, exchange, portfolio, risk=risk, paper=(cfg.mode == "paper"))
     tf_min = _tf_minutes(cfg.strategy.timeframe)
@@ -151,9 +170,10 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                 break
             risk.reset_day_if_needed()
 
-            # 1) ceny live - jeden zbiorczy request
+            # 1) ceny live - jeden zbiorczy request (Binance public)
             try:
-                tickers = await exchange.fetch_tickers(cfg.symbols)
+                dex = data_exchange if data_exchange is not None else exchange
+                tickers = await dex.fetch_tickers(cfg.symbols)
                 for sym, t in (tickers or {}).items():
                     if sym in markets:
                         markets[sym].set_ticker(t)
@@ -394,6 +414,11 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         state["running"] = False
         try:
             await exchange.close()
+        except Exception:
+            pass
+        try:
+            if data_exchange is not None:
+                await data_exchange.close()
         except Exception:
             pass
         m = compute_metrics([t.to_dict() for t in portfolio.closed_trades])
