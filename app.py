@@ -402,8 +402,8 @@ class TradingApp:
             self.last_trade_var.set(txt)
 
         if self.running and not st.get("trades"):
-            self.hint_var.set("Strategia 15m: ~2-3 trade/godz. na 26 symboli. Uruchom na 1-2h żeby zobaczyć trade'y. "
-                              "Tryb demo (5m) daje więcej trade'ów (mniej dokładne).")
+            self.hint_var.set("Strategia 15m: ~2-3 trade/godz. na 26 symboli. Pierwszy trade po 30-60 min. "
+                              "Tryb demo (5m) daje więcej trade'ów (mniej dokładne). AI skan co 30s.")
         else:
             self.hint_var.set("")
 

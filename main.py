@@ -87,6 +87,8 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
       f"symboli={len(cfg.symbols)} | TF={cfg.strategy.timeframe} / trend {cfg.strategy.htf_timeframe}")
     L(f"Strategia: TrendPullback (TP {cfg.strategy.tp_atr_mult}xATR, SL {cfg.strategy.sl_atr_mult}xATR, "
       f"trailing po {cfg.strategy.trail_activate_atr}xATR)")
+    L("UWAGA: strategia 15m generuje ~2-3 trade/godz. na 26 symboli. "
+      "Pierwszy trade może pojawić się po 30-60 min. Użyj trybu demo (5m) dla szybszych trade'ów.")
 
     portfolio = Portfolio(cfg.initial_capital, leverage=cfg.exchange.leverage)
     risk = RiskManager(cfg, portfolio)
