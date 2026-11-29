@@ -3,8 +3,10 @@ Dane rynkowe: świece sygnałowe, świece trendu (HTF), ticker, spread.
 Ceny live pochodzą z jednego zbiorczego zapytania o tickery (oszczędza limity API).
 """
 import asyncio
+import json
 import logging
 import time
+import urllib.request
 from typing import List, Dict, Optional
 
 from core.exchange import ExchangeClient
@@ -86,6 +88,32 @@ class MarketData:
     def set_ticker(self, t: Optional[Dict]):
         if t:
             self.ticker = t
+
+    # rezerwa: publiczny endpoint Coinbase (bez klucza) gdy API padnie
+    COINBASE_MAP = {
+        "BTC": "BTC", "ETH": "ETH", "SOL": "SOL", "XRP": "XRP", "DOGE": "DOGE",
+        "LINK": "LINK", "AVAX": "AVAX", "SUI": "SUI", "ADA": "ADA", "OP": "OP",
+        "ARB": "ARB", "WIF": "WIF", "PEPE": "PEPE", "BONK": "BONK", "BCH": "BCH",
+        "DOT": "DOT", "NEAR": "NEAR", "INJ": "INJ", "SEI": "SEI", "LTC": "LTC",
+    }
+
+    def scrape_price(self):
+        base = self.symbol.split("/")[0].upper()
+        multiplier = 1000.0 if base.startswith("1000") else 1.0
+        code_base = base.replace("1000", "")
+        code = self.COINBASE_MAP.get(code_base)
+        if not code:
+            return
+        url = f"https://api.coinbase.com/v2/prices/{code}-USD/spot"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = json.loads(r.read())
+            price = float(data["data"]["amount"]) * multiplier
+            if price > 0:
+                self.set_ticker({"last": price})
+        except Exception as e:
+            log.debug("public price %s failed: %s", self.symbol, e)
 
     def last_candle(self) -> Optional[Dict]:
         return self.candles[-1] if self.candles else None

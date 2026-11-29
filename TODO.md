@@ -16,3 +16,8 @@
 
 ## Uwaga
 Nie uploadować nowej wersji do momentu zatwierdzenia przez użytkownika.
+
+## Dodane teraz (rezerwa cenowa)
+- Fallback do publicznego endpointu Coinbase (bez klucza) gdy Binance/Bybit padną.
+  Plik: core/market_data.py (scrape_price), main.py (fallback w pętli tickerów).
+- Test: BTC=58658.98, 1000PEPE=0.003325, 1000BONK=0.002005 - OK.

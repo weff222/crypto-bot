@@ -179,6 +179,13 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                         markets[sym].set_ticker(t)
             except Exception as e:
                 log_err("tickers", f"tickery: {e}")
+                # rezerwa: publiczny endpoint (bez klucza) gdy API padnie
+                try:
+                    await asyncio.gather(
+                        *[asyncio.to_thread(m.scrape_price) for m in markets.values()],
+                        return_exceptions=True)
+                except Exception:
+                    pass
 
             # 2) świece sygnałowe co candle_refresh_sec
             if now - last_candle_refresh >= cfg.candle_refresh_sec:
