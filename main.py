@@ -64,6 +64,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         "open_positions": [], "prices": {}, "warmup": cfg.risk.warmup_sec > 0,
         "elapsed": 0.0, "cycle": 0, "signals": 0,
         "ai_status": "LLM wyłączony", "ai_comment": "", "last_signal": "",
+        "last_trade": None, "growth_pct": 0.0,
         "start_ts": time.time(),
     })
 
@@ -226,7 +227,25 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                 last_ai_scan = now  # pierwszy skan AI dopiero po interwale
 
             # 5) zarządzanie pozycjami (trailing/TP/SL/time)
+            prev_closed = len(portfolio.closed_trades)
             await executor.manage_all(prices, new_candles, atrs)
+            # śledź ostatni zamknięty trade (procent + kwota)
+            if len(portfolio.closed_trades) > prev_closed:
+                last = portfolio.closed_trades[-1]
+                entry = last.entry
+                exitp = last.exit_price or prices.get(last.symbol, entry)
+                if last.side == "long":
+                    pct = (exitp - entry) / entry * 100 if entry else 0.0
+                else:
+                    pct = (entry - exitp) / entry * 100 if entry else 0.0
+                state["last_trade"] = {
+                    "symbol": last.symbol, "side": last.side,
+                    "entry": entry, "exit": exitp,
+                    "pct": pct, "usd": last.pnl,
+                    "reason": last.exit_reason or "",
+                    "buy_ts": last.opened_at, "sell_ts": last.closed_at or time.time(),
+                    "status": "closed",
+                }
 
             # 6) wskaźniki + sygnały tylko na nowej świecy
             signals = []
@@ -295,6 +314,12 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     if pos:
                         executed += 1
                         state["last_signal"] = f"{sig.side.upper()} {sym} @ {price:.6g}"
+                        state["last_trade"] = {
+                            "symbol": sym, "side": sig.side, "entry": price,
+                            "buy_ts": time.time(), "sl": sig.stop_loss,
+                            "tp": sig.take_profit, "status": "open",
+                            "pct": None, "usd": None,
+                        }
                         L(f"WEJŚCIE {sig.side.upper()} {sym} @ {price:.6g} size={size:.6f} "
                           f"[{sname}] {sig.reason}")
 
@@ -366,6 +391,11 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                         if pos:
                             executed += 1
                             state["last_signal"] = f"AI {side.upper()} {sym} @ {price:.6g}"
+                            state["last_trade"] = {
+                                "symbol": sym, "side": side, "entry": price,
+                                "buy_ts": time.time(), "sl": sl, "tp": tp,
+                                "status": "open", "pct": None, "usd": None,
+                            }
                             L(f"AI WEJŚCIE {side.upper()} {sym} @ {price:.6g} size={size:.6f} "
                               f"hold~{t['hold_min']:.0f}min | {t['reason']}")
 
@@ -378,13 +408,15 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
             # 10) stan dla GUI
             closed = portfolio.closed_trades
             wins = sum(1 for t in closed if t.pnl > 0)
+            equity = portfolio.equity()
             state.update({
-                "equity": portfolio.equity(),
+                "equity": equity,
                 "cash": portfolio.cash,
                 "total_pnl": sum(t.pnl for t in closed),
                 "trades": len(closed),
                 "wins": wins,
                 "winrate": (wins / len(closed) * 100) if closed else 0.0,
+                "growth_pct": (equity - cfg.initial_capital) / cfg.initial_capital * 100,
                 "open_positions": [{
                     "symbol": p.symbol, "side": p.side, "entry": p.entry, "size": p.size,
                     "sl": p.stop_loss, "tp": p.take_profit, "bars": p.bars_held,
@@ -398,6 +430,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                 "signals": len(signals),
                 "ai_status": ai.status(),
                 "ai_comment": ai_trader.last_comment,
+                "last_trade": state.get("last_trade"),
             })
 
             if in_warmup and now - last_warmup_log >= 15:

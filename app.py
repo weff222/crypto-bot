@@ -202,8 +202,8 @@ class TradingApp:
         self.vars = {}
         specs = [
             ("equity", "Equity"), ("cash", "Cash"), ("pnl", "PnL"),
-            ("winrate", "Winrate"), ("trades", "Trade'y"), ("open", "Otwarte"),
-            ("elapsed", "Czas"), ("ai", "AI"),
+            ("growth", "Wzrost %"), ("winrate", "Winrate"), ("trades", "Trade'y"),
+            ("open", "Otwarte"), ("elapsed", "Czas"), ("ai", "AI"),
         ]
         for i, (key, label) in enumerate(specs):
             ttk.Label(live, text=label + ":", foreground="#666").grid(
@@ -222,9 +222,10 @@ class TradingApp:
             row=2, column=0, columnspan=16, sticky=tk.W, padx=4)
 
         self.cycle_var = tk.StringVar(value="Cykl: --")
-        self.cycle_var = tk.StringVar(value="Cykl: --")
-        ttk.Label(live, textvariable=self.cycle_var, foreground="#555").grid(
-            row=4, column=0, columnspan=16, sticky=tk.W, padx=4)
+        self.last_trade_var = tk.StringVar(value="Ostatni trade: --")
+        ttk.Label(live, textvariable=self.last_trade_var, foreground="#1565c0",
+                  wraplength=1000, justify=tk.LEFT).grid(
+            row=5, column=0, columnspan=16, sticky=tk.W, padx=4)
 
         self.prices_text = tk.Text(live, height=3, state=tk.DISABLED,
                                    font=("Consolas", 8), bg="#f7f7f7", relief=tk.FLAT)
@@ -343,6 +344,9 @@ class TradingApp:
         self.vars["cash"][0].set(f"{st.get('cash', 0):,.2f}")
         self.vars["pnl"][0].set(f"{pnl:+,.2f} USDT")
         self.vars["pnl"][1].config(fg="#0a7d32" if pnl >= 0 else "#c62828")
+        growth = st.get("growth_pct", 0.0)
+        self.vars["growth"][0].set(f"{growth:+.2f}%")
+        self.vars["growth"][1].config(fg="#0a7d32" if growth >= 0 else "#c62828")
         self.vars["winrate"][0].set(f"{st.get('winrate', 0):.1f}%")
         self.vars["trades"][0].set(str(st.get("trades", 0)))
         self.vars["open"][0].set(f"{len(st.get('open_positions', []))}/{CONFIG.risk.max_open_positions}")
@@ -367,6 +371,23 @@ class TradingApp:
         self.last_signal_var.set("Sygnał: " + (st.get("last_signal") or "--"))
         comment = st.get("ai_comment") or ""
         self.ai_comment_var.set(("AI: " + comment) if comment else "")
+
+        lt = st.get("last_trade")
+        if lt:
+            sym = lt.get("symbol", "")
+            side = (lt.get("side") or "").upper()
+            status = lt.get("status", "open")
+            if status == "closed":
+                pct = lt.get("pct") or 0.0
+                usd = lt.get("usd") or 0.0
+                reason = lt.get("reason") or ""
+                txt = (f"Ostatni trade: {sym} {side} | wejście {lt.get('entry',0):.6g} → "
+                       f"wyjście {lt.get('exit',0):.6g} | {pct:+.2f}% | {usd:+.2f} USDT | "
+                       f"powód: {reason}")
+            else:
+                txt = (f"Ostatni trade: {sym} {side} | wejście {lt.get('entry',0):.6g} | "
+                       f"TP {lt.get('tp',0):.6g} SL {lt.get('sl',0):.6g} | OTWARTY")
+            self.last_trade_var.set(txt)
 
         prices = st.get("prices", {})
         if prices:
