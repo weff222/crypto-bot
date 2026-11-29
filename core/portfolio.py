@@ -31,6 +31,15 @@ class Position:
     closed_at: Optional[float] = None
     pnl: float = 0.0
     fee: float = 0.0
+    # trailing / metadane
+    atr: float = 0.0
+    initial_stop: float = 0.0
+    trail_active: bool = False
+    peak_price: float = 0.0
+    strategy: str = ""
+    confidence: float = 0.0
+    ai_reason: str = ""
+    margin: float = 0.0
 
     def unrealized_pnl(self, price: float) -> float:
         if self.side == "long":
@@ -42,10 +51,11 @@ class Position:
 
 
 class Portfolio:
-    def __init__(self, initial_capital: float, fee_rate: float = 0.0004):
+    def __init__(self, initial_capital: float, fee_rate: float = 0.0004, leverage: float = 2.0):
         self.initial_capital = initial_capital
         self.cash = initial_capital
         self.fee_rate = fee_rate
+        self.leverage = max(1.0, float(leverage))
         self.positions: List[Position] = []
         self.closed_trades: List[Position] = []
         self.equity_curve: List[Dict] = [{"ts": time.time(), "equity": initial_capital}]
@@ -63,23 +73,24 @@ class Portfolio:
     def open_position(self, pos: Position):
         fee = pos.notional * self.fee_rate
         pos.fee += fee
-        self.cash -= pos.notional + fee
+        pos.margin = pos.notional / self.leverage
+        self.cash -= pos.margin + fee
         self.positions.append(pos)
         self.last_prices[pos.symbol] = pos.entry
 
     def close_position(self, pos: Position, exit_price: float, reason: str, fee_extra: float = 0.0):
         if pos.side == "long":
-            pnl = (exit_price - pos.entry) * self.size if False else (exit_price - pos.entry) * pos.size
+            pnl = (exit_price - pos.entry) * pos.size
         else:
             pnl = (pos.entry - exit_price) * pos.size
-        fee = pos.notional * self.fee_rate + fee_extra
-        pos.pnl = pnl - fee
-        pos.fee += fee
+        exit_fee = pos.notional * self.fee_rate + fee_extra
+        pos.fee += exit_fee
+        pos.pnl = pnl - pos.fee
         pos.exit_price = exit_price
         pos.exit_reason = reason
         pos.closed_at = time.time()
         pos.status = "closed"
-        self.cash += pos.notional + pnl - fee
+        self.cash += pos.margin + pnl - exit_fee
         self.positions = [p for p in self.positions if p.id != pos.id]
         self.closed_trades.append(pos)
         self._record_equity()
@@ -94,8 +105,14 @@ class Portfolio:
             else:
                 px = self.last_prices.get(p.symbol, p.entry)
             unreal += p.unrealized_pnl(px)
-            frozen += p.notional
+            frozen += p.margin
         return self.cash + frozen + unreal
+
+    def used_margin(self) -> float:
+        return sum(p.margin for p in self.positions)
+
+    def free_margin(self) -> float:
+        return max(0.0, self.equity() - self.used_margin())
 
     def _record_equity(self):
         self.equity_curve.append({"ts": time.time(), "equity": self.equity()})

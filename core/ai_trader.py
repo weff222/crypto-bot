@@ -1,0 +1,116 @@
+"""
+"Mózg" bota: LLM sam skanuje rynek i proponuje transakcje, gdy reguły milczą.
+To uzupełnienie strategii TrendPullback - nie zastępuje risk managera.
+Wynik jest zawsze walidowany przez RiskManager i może być odrzucony.
+"""
+import logging
+import time
+
+log = logging.getLogger("ai_trader")
+
+SYSTEM_PROMPT = (
+    "Jesteś doświadczonym traderem quant na rynku krypto futures (Bybit USDT perp). "
+    "Handlujesz w trybie paper/testnet. Twoim celem jest dodatnia expectancy przy kontroli ryzyka. "
+    "Masz skanować rynek i wskazywać TYLKO wysokiej jakości okazje. "
+    "Nie wymyślaj symboli spoza listy. Nie proponuj transakcji na symbolach, które już są otwarte. "
+    "Lepiej nie zaproponować nic, niż wejść w szum. Odpowiadasz wyłącznie poprawnym JSON."
+)
+
+SCHEMA = (
+    '{"trades":[{"symbol":"BTC/USDT:USDT","side":"long"|"short","size_pct":2-15,'
+    '"hold_min":15-240,"confidence":0.0-1.0,"reason":"max 120 znaków"}],'
+    '"comment":"max 200 znaków - co widzisz na rynku"}'
+)
+
+
+class AITrader:
+    def __init__(self, cfg, overlay):
+        self.cfg = cfg
+        self.overlay = overlay
+        self.last_comment = ""
+        self.last_ts = 0.0
+
+    def available(self):
+        return self.overlay.available()
+
+    def build_context(self, snapshots, positions, risk_info):
+        lines = []
+        for s in snapshots[:18]:
+            lines.append(
+                f"{s['symbol']}: px={s['price']:.6g} trend1h={s.get('trend',0):+d} "
+                f"rsi={s.get('rsi', 0):.1f} ema9={s.get('ema_fast', 0):.6g} "
+                f"ema21={s.get('ema_slow', 0):.6g} atr%={s.get('atr_pct', 0)*100:.2f} "
+                f"vol={s.get('vol_ratio', 0):.1f}x chg1h={s.get('chg1h', 0):+.2f}% "
+                f"spread={s.get('spread_bps', 0):.1f}bps"
+            )
+        pos = "; ".join(
+            f"{p.get('symbol')} {p.get('side')} entry={p.get('entry', 0):.6g} pnl={p.get('pnl', 0):+.2f}"
+            for p in positions
+        ) or "brak"
+        return (
+            f"Portfel: equity={risk_info.get('equity', 0):.2f} USDT, "
+            f"cash={risk_info.get('cash', 0):.2f}, "
+            f"otwarte={risk_info.get('open_count', 0)}/{risk_info.get('max_open', 10)}, "
+            f"dzienny_pnl={risk_info.get('day_pnl', 0):+.2f}, "
+            f"trades_dzis={risk_info.get('trades_today', 0)}\n"
+            f"Otwarte pozycje: {pos}\n"
+            f"Rynek (15m + trend 1h):\n" + "\n".join(lines)
+        )
+
+    def decide(self, snapshots, positions, risk_info):
+        """Zwraca {'trades': [...], 'comment': str} albo None."""
+        if not self.available():
+            return None
+        ctx = self.build_context(snapshots, positions, risk_info)
+        prompt = (
+            "Przeanalizuj poniższy rynek i zaproponuj maksymalnie 3 transakcje, "
+            "które mają najlepszy stosunek zysku do ryzyka TERAZ.\n\n"
+            f"{ctx}\n\n"
+            "Zasady:\n"
+            "- long tylko gdy trend 1h nie jest spadkowy i widać popyt/odbicie; "
+            "short tylko gdy trend 1h nie jest wzrostowy i widać podaż/odbicie od góry.\n"
+            "- Preferuj wysoką zmienność (atr% > 0.15%) i wolumen > 1.2x średniej.\n"
+            "- Nie otwieraj pozycji pod prąd trendu 1h.\n"
+            "- size_pct to % equity na pozycję (2-15). hold_min to planowany czas trzymania.\n"
+            "- Jeśli nie ma dobrej okazji, zwróć pustą listę trades.\n"
+            f"Zwróć TYLKO JSON w formacie: {SCHEMA}"
+        )
+        obj = self.overlay.chat_json(prompt, system=SYSTEM_PROMPT, max_tokens=800)
+        if not obj:
+            return None
+        self.last_comment = str(obj.get("comment", ""))[:300]
+        self.last_ts = time.time()
+        raw = obj.get("trades", [])
+        if not isinstance(raw, list):
+            return {"trades": [], "comment": self.last_comment}
+        allowed = {s["symbol"] for s in snapshots}
+        open_syms = {p.get("symbol") for p in positions}
+        out = []
+        for t in raw[:5]:
+            if not isinstance(t, dict):
+                continue
+            sym = str(t.get("symbol", ""))
+            side = str(t.get("side", "")).lower()
+            if sym not in allowed or sym in open_syms or side not in ("long", "short"):
+                continue
+            try:
+                size_pct = float(t.get("size_pct", 5))
+            except Exception:
+                size_pct = 5.0
+            try:
+                hold_min = float(t.get("hold_min", 60))
+            except Exception:
+                hold_min = 60.0
+            try:
+                conf = float(t.get("confidence", 0.6))
+            except Exception:
+                conf = 0.6
+            out.append({
+                "symbol": sym,
+                "side": side,
+                "size_pct": max(1.0, min(20.0, size_pct)),
+                "hold_min": max(5.0, min(480.0, hold_min)),
+                "confidence": max(0.0, min(1.0, conf)),
+                "reason": str(t.get("reason", ""))[:160],
+            })
+        return {"trades": out[:3], "comment": self.last_comment}

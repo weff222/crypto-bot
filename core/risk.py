@@ -49,6 +49,8 @@ class RiskManager:
     def validate_signal(self, signal, price: float, symbol: str) -> Tuple[bool, str, float]:
         if self.killed:
             return False, "kill switch aktywny", 0.0
+        if signal.confidence < self.cfg.min_confidence:
+            return False, f"confidence {signal.confidence:.2f} < {self.cfg.min_confidence}", 0.0
         if time.time() - self.last_loss_ts < self.cfg.cooldown_after_loss_sec:
             return False, "cooldown po stracie", 0.0
         if self.portfolio.open_count() >= self.cfg.max_open_positions:
@@ -84,11 +86,23 @@ class RiskManager:
             size_base = risk_amount / risk_dist
 
         notional = size_base * signal.entry
-        max_notional = eq * 2.0
+        max_notional = eq * max(2.0, self.portfolio.leverage)
         if notional > max_notional:
-            size_base = max_notional / signal.entry
-        if size_base <= 0:
-            return False, "size<=0", 0.0
+            notional = max_notional
+            size_base = notional / signal.entry
+
+        # limit wolnego marginesu (futures)
+        margin = notional / max(self.portfolio.leverage, 1.0)
+        free = self.portfolio.free_margin()
+        if margin > free * 0.98:
+            allowed = free * 0.98 * self.portfolio.leverage
+            if allowed <= 0:
+                return False, "brak wolnego marginesu", 0.0
+            notional = allowed
+            size_base = notional / signal.entry
+
+        if size_base <= 0 or notional < 5.0:
+            return False, "size za mały (<5 USDT)", 0.0
 
         return True, "ok", size_base
 

@@ -1,12 +1,14 @@
 """
-Warstwa "myśląca" bota: używa LLM (Gemini/OpenAI) do oceny sygnałów.
-Automatycznie wykrywa dostępny model. Fallback: reguły (bez LLM) jeśli brak klucza/błąd.
+Warstwa "myśląca" bota: LLM (Gemini / OpenAI) ocenia sygnały i skanuje rynek.
+- Automatyczne wykrywanie providera po prefiksie klucza i najlepszego modelu.
+- Twardy fallback do reguł, gdy brak klucza / błąd / limit API.
+- Backoff po błędzie, żeby nie spamować requestami.
 """
 import json
 import logging
 import time
-import urllib.request
 import urllib.error
+import urllib.request
 
 log = logging.getLogger("ai_overlay")
 
@@ -17,207 +19,286 @@ class AIOverlay:
         self.provider = None
         self.model = None
         self._detected = False
+        self._fail_until = 0.0
+        self._last_error = ""
+        self._last_ok_ts = 0.0
+        self._calls = 0
 
+    # ---------- status ----------
     @property
     def enabled(self):
-        return self.cfg.enabled and bool(self.cfg.api_key)
+        return bool(self.cfg.enabled and self.cfg.api_key)
 
-    def detect(self):
-        """Wykryj providera i model. Zwraca (provider, model) lub (None, None)."""
-        if self._detected:
+    def available(self):
+        return self.enabled and time.time() >= self._fail_until
+
+    def status(self):
+        if not self.cfg.enabled:
+            return "LLM wyłączony"
+        if not self.cfg.api_key:
+            return "brak klucza API"
+        if not self._detected:
+            return "gotowy (model wykryje się przy 1. sygnale)"
+        if not self.provider or not self.model:
+            return f"nie wykryto modelu ({self._last_error or 'brak odpowiedzi'})"
+        if time.time() < self._fail_until:
+            return f"{self.provider}/{self.model} (backoff: {self._last_error[:60]})"
+        return f"{self.provider} / {self.model}"
+
+    def describe(self):
+        return {
+            "enabled": self.enabled,
+            "provider": self.provider,
+            "model": self.model,
+            "status": self.status(),
+            "calls": self._calls,
+            "last_error": self._last_error,
+        }
+
+    # ---------- wykrywanie ----------
+    def detect(self, force=False):
+        if self._detected and not force:
             return self.provider, self.model
-        key = self.cfg.api_key
+        key = self.cfg.api_key.strip()
         if not key:
             return None, None
-        # hint z configu
-        prov = self.cfg.provider.lower()
-        if prov == "auto":
-            if key.startswith("AIza"):
-                prov = "gemini"
-            elif key.startswith("sk-"):
-                prov = "openai"
-            else:
-                # spróbuj gemini potem openai
-                prov = "gemini"
-        self.provider = prov
 
-        if prov == "gemini":
-            model = self._detect_gemini(key)
+        pref = key[:4]
+        order = []
+        prov_cfg = (self.cfg.provider or "auto").lower()
+        if prov_cfg == "gemini":
+            order = ["gemini"]
+        elif prov_cfg == "openai":
+            order = ["openai"]
+        elif key.startswith("AIza"):
+            order = ["gemini"]
+        elif key.startswith("sk-"):
+            order = ["openai"]
         else:
-            model = self._detect_openai(key)
+            order = ["gemini", "openai"]
 
-        if model:
-            self.model = model
-            self._detected = True
-            log.info("Wykryto LLM: %s / %s", self.provider, self.model)
-        else:
-            self.provider = None
-            self.model = None
-        return self.provider, self.model
+        for prov in order:
+            try:
+                model = self._detect_gemini(key) if prov == "gemini" else self._detect_openai(key)
+            except Exception as e:
+                self._last_error = f"{prov}: {e}"
+                model = None
+            if model:
+                self.provider, self.model = prov, model
+                self._detected = True
+                self._last_error = ""
+                log.info("Wykryto LLM: %s / %s", prov, model)
+                return prov, model
+        self._detected = True
+        self.provider = self.model = None
+        return None, None
 
     def _detect_gemini(self, key):
         url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
-        try:
-            with urllib.request.urlopen(url, timeout=10) as r:
-                data = json.loads(r.read())
-        except Exception as e:
-            log.warning("Gemini list models failed: %s", e)
-            # fallback: spróbuj openai
-            self.provider = "openai"
-            return self._detect_openai(key)
-        models = data.get("models", [])
-        # wybierz modele obsługujące generateContent, preferuj najnowsze flash/pro
-        candidates = []
-        for m in models:
-            methods = m.get("supportedGenerationMethods", [])
-            if "generateContent" not in methods:
+        with urllib.request.urlopen(url, timeout=12) as r:
+            data = json.loads(r.read())
+        cands = []
+        for m in data.get("models", []):
+            if "generateContent" not in (m.get("supportedGenerationMethods") or []):
                 continue
-            name = m.get("name", "").replace("models/", "")
+            name = (m.get("name") or "").replace("models/", "")
             if not name:
                 continue
-            candidates.append(name)
-        if not candidates:
+            low = name.lower()
+            if any(x in low for x in ("embedding", "aqa", "imagen", "veo")):
+                continue
+            cands.append(name)
+        if not cands:
             return None
-        # preferuj: gemini-2.x-flash > gemini-1.5-pro > reszta, alfabetycznie malejąco
+
         def score(n):
-            s = 0
-            if "flash" in n:
-                s += 10
-            if "pro" in n:
-                s += 5
-            # wersja
-            for v in ["2.5", "2.0", "1.5", "1.0"]:
-                if v in n:
-                    s += float(v) * 100
-                    break
+            s = 0.0
+            if "2.5" in n: s += 500
+            elif "2.0" in n: s += 400
+            elif "1.5" in n: s += 300
+            if "flash" in n: s += 50
+            if "lite" in n: s -= 20
+            if "pro" in n: s += 10
+            if "exp" in n or "preview" in n: s -= 5
             return s
-        candidates.sort(key=score, reverse=True)
-        return candidates[0]
+
+        cands.sort(key=score, reverse=True)
+        return cands[0]
 
     def _detect_openai(self, key):
-        url = "https://api.openai.com/v1/models"
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"})
-        try:
-            with urllib.request.urlopen(req, timeout=10) as r:
-                data = json.loads(r.read())
-        except Exception as e:
-            log.warning("OpenAI list models failed: %s", e)
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/models",
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        with urllib.request.urlopen(req, timeout=12) as r:
+            data = json.loads(r.read())
+        cands = []
+        for m in data.get("data", []):
+            n = m.get("id", "")
+            low = n.lower()
+            if any(x in low for x in ("embedding", "tts", "whisper", "dall-e", "moderation", "audio")):
+                continue
+            if low.startswith("gpt-") or low.startswith("o1") or low.startswith("o3") or low.startswith("o4"):
+                cands.append(n)
+        if not cands:
             return None
-        models = [m.get("id", "") for m in data.get("data", [])]
-        # preferuj gpt-4o-mini / gpt-4o / gpt-4-turbo
-        chat = [m for m in models if m.startswith("gpt-") or m.startswith("o")]
-        if not chat:
-            return None
-        def score(n):
-            s = 0
-            if "4o" in n:
-                s += 20
-            if "mini" in n:
-                s += 5
-            if "turbo" in n:
-                s += 3
-            return s
-        chat.sort(key=score, reverse=True)
-        return chat[0]
 
-    def review_signal(self, signal, symbol, price, context):
-        """Zwraca dict: {action: 'take'|'skip'|'adjust', size_mult: float, reason: str}."""
-        if not self.enabled:
-            return {"action": "take", "size_mult": 1.0, "reason": "LLM wyłączony"}
+        def score(n):
+            s = 0.0
+            if "4o-mini" in n: s += 100
+            elif "4o" in n: s += 90
+            elif "4.1-mini" in n: s += 85
+            elif "4.1" in n: s += 80
+            elif "o4-mini" in n: s += 70
+            elif "o3-mini" in n: s += 60
+            if "mini" in n: s += 5
+            return s
+
+        cands.sort(key=score, reverse=True)
+        return cands[0]
+
+    # ---------- wywołanie ----------
+    def _call(self, prompt, system=None, max_tokens=None, json_mode=True):
         prov, model = self.detect()
         if not prov or not model:
-            return {"action": "take", "size_mult": 1.0, "reason": "brak modelu LLM"}
-        prompt = self._build_prompt(signal, symbol, price, context)
-        try:
-            raw = self._call(prov, model, prompt)
-        except Exception as e:
-            log.warning("LLM call failed: %s", e)
-            return {"action": "take", "size_mult": 1.0, "reason": f"błąd LLM: {e}"}
-        return self._parse(raw)
-
-    def _build_prompt(self, signal, symbol, price, context):
-        return (
-            "Jesteś asystentem tradingowym. Oceń sygnał i zwróć TYLKO JSON: "
-            '{"action":"take"|"skip"|"adjust","size_mult":0.0-2.0,"reason":"krótko"}.\n'
-            f"Symbol: {symbol}\n"
-            f"Strona: {signal.side}\n"
-            f"Cena: {price}\n"
-            f"SL: {signal.stop_loss}  TP: {signal.take_profit}\n"
-            f"Pewność sygnału: {signal.confidence}\n"
-            f"Powód sygnału: {signal.reason}\n"
-            f"Kontekst: {context}\n"
-            "Zasady: domyślnie TAKE. skip TYLKO jeśli ewidentne niebezpieczeństwo (np. ekstremalna zmienność, brak płynności). " \
-            "adjust jeśli zmniejszyć rozmiar. Preferuj działanie nad bezczynnością. "
-            "Odpowiedz tylko JSON."
-        )
-
-    def _call(self, prov, model, prompt):
+            raise RuntimeError("brak modelu LLM")
+        max_tokens = max_tokens or self.cfg.max_tokens
         if prov == "gemini":
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.cfg.api_key}"
-            body = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": self.cfg.temperature, "maxOutputTokens": self.cfg.max_tokens},
-            }
+            url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
+                   f"{model}:generateContent?key={self.cfg.api_key}")
+            gen = {"temperature": self.cfg.temperature, "maxOutputTokens": max_tokens}
+            if json_mode:
+                gen["responseMimeType"] = "application/json"
+            body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen}
+            if system:
+                body["systemInstruction"] = {"parts": [{"text": system}]}
             data = json.dumps(body).encode()
             req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=self.cfg.timeout_sec) as r:
                 resp = json.loads(r.read())
-            # extract text
             cands = resp.get("candidates", [])
             if cands:
                 parts = cands[0].get("content", {}).get("parts", [])
                 if parts:
                     return parts[0].get("text", "")
-            return ""
-        else:
-            url = "https://api.openai.com/v1/chat/completions"
-            body = {
-                "model": model,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": self.cfg.temperature,
-                "max_tokens": self.cfg.max_tokens,
-            }
-            data = json.dumps(body).encode()
-            req = urllib.request.Request(url, data=data, headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.cfg.api_key}",
-            })
-            with urllib.request.urlopen(req, timeout=self.cfg.timeout_sec) as r:
-                resp = json.loads(r.read())
-            choices = resp.get("choices", [])
-            if choices:
-                return choices[0].get("message", {}).get("content", "")
-            return ""
+            raise RuntimeError(f"pusta odpowiedź Gemini: {str(resp)[:120]}")
 
-    def _parse(self, raw):
-        raw = (raw or "").strip()
-        # znajdź JSON w odpowiedzi
-        start = raw.find("{")
-        end = raw.rfind("}")
-        if start != -1 and end != -1 and end > start:
+        # OpenAI
+        body = {
+            "model": model,
+            "messages": ([{"role": "system", "content": system}] if system else [])
+                        + [{"role": "user", "content": prompt}],
+            "temperature": self.cfg.temperature,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/chat/completions", data=data,
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {self.cfg.api_key}"},
+        )
+        with urllib.request.urlopen(req, timeout=self.cfg.timeout_sec) as r:
+            resp = json.loads(r.read())
+        choices = resp.get("choices", [])
+        if choices:
+            return choices[0].get("message", {}).get("content", "")
+        raise RuntimeError(f"pusta odpowiedź OpenAI: {str(resp)[:120]}")
+
+    def chat_json(self, prompt, system=None, max_tokens=None):
+        """Zwraca dict albo None. Backoff po błędzie (30s)."""
+        if not self.available():
+            return None
+        json_mode = True
+        try:
             try:
-                obj = json.loads(raw[start:end + 1])
-                action = obj.get("action", "take")
-                if action not in ("take", "skip", "adjust"):
-                    action = "take"
-                mult = float(obj.get("size_mult", 1.0))
-                mult = max(0.0, min(2.0, mult))
-                reason = str(obj.get("reason", ""))[:200]
-                return {"action": action, "size_mult": mult, "reason": reason}
+                raw = self._call(prompt, system=system, max_tokens=max_tokens, json_mode=json_mode)
+            except urllib.error.HTTPError as e:
+                body = ""
+                try:
+                    body = e.read().decode()[:200]
+                except Exception:
+                    pass
+                if json_mode and e.code in (400, 422):
+                    log.warning("LLM HTTP %s z json_mode, ponawiam bez: %s", e.code, body)
+                    raw = self._call(prompt, system=system, max_tokens=max_tokens, json_mode=False)
+                else:
+                    raise
+            self._calls += 1
+            self._last_ok_ts = time.time()
+            obj = self._parse_json(raw)
+            if obj is None:
+                self._last_error = "niepoprawny JSON"
+            return obj
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode()[:200]
             except Exception:
                 pass
-        # fallback: heurystyka
-        low = raw.lower()
-        if "skip" in low:
-            return {"action": "skip", "size_mult": 0.0, "reason": raw[:200]}
-        return {"action": "take", "size_mult": 1.0, "reason": raw[:200]}
+            self._last_error = f"HTTP {e.code}: {body}"
+            self._fail_until = time.time() + 30
+            log.warning("LLM HTTP %s: %s", e.code, body)
+            return None
+        except Exception as e:
+            self._last_error = str(e)[:200]
+            self._fail_until = time.time() + 30
+            log.warning("LLM call failed: %s", e)
+            return None
 
-    def status(self):
-        prov, model = self.detect() if self.cfg.api_key else (None, None)
-        if not self.cfg.enabled:
-            return "LLM wyłączony"
-        if not self.cfg.api_key:
-            return "brak klucza API"
-        if not prov or not model:
-            return "nie wykryto modelu"
-        return f"{prov} / {model}"
+    @staticmethod
+    def _parse_json(raw):
+        raw = (raw or "").strip()
+        start, end = raw.find("{"), raw.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        try:
+            return json.loads(raw[start:end + 1])
+        except Exception:
+            return None
+
+    # ---------- ocena sygnału ----------
+    def review_signal(self, signal, symbol, price, context, market_info=None):
+        """Zwraca {action: take|skip|adjust, size_mult, reason}."""
+        fallback = {"action": "take", "size_mult": 1.0, "reason": "fallback reguł"}
+        if not self.enabled:
+            return fallback
+        if not self.available():
+            return {**fallback, "reason": "LLM backoff"}
+
+        mi = market_info or {}
+        risk_dist = abs(signal.entry - signal.stop_loss)
+        reward_dist = abs(signal.take_profit - signal.entry)
+        rr = (reward_dist / risk_dist) if risk_dist > 0 else 0.0
+        prompt = (
+            f"SYGNAŁ: {symbol} {signal.side.upper()}\n"
+            f"entry={price:.6g} sl={signal.stop_loss:.6g} tp={signal.take_profit:.6g} "
+            f"R:R={rr:.2f} confidence={signal.confidence:.2f}\n"
+            f"powód_reguł: {signal.reason}\n"
+            f"rynek: trend_1h={mi.get('trend', '?')} rsi={mi.get('rsi', 0):.1f} "
+            f"atr%={mi.get('atr_pct', 0)*100:.2f} vol={mi.get('vol_ratio', 0):.1f}x "
+            f"spread={mi.get('spread_bps', 0):.1f}bps zmiana_1h={mi.get('chg1h', 0):+.2f}%\n"
+            f"portfel: {context}\n\n"
+            "Zadanie: oceń, czy TEN sygnał warto wykonać TERAZ.\n"
+            "Zasady: domyślnie TAKE. SKIP tylko przy wyraźnym zagrożeniu "
+            "(np. trend 1h przeciwny, ekstremalna zmienność, spread > 15bps, brak płynności, "
+            "już duża ekspozycja w tę stronę). ADJUST gdy warto zmniejszyć lub zwiększyć rozmiar.\n"
+            'Zwróć TYLKO JSON: {"action":"take"|"skip"|"adjust","size_mult":0.0-2.0,'
+            '"reason":"max 120 znaków po polsku"}'
+        )
+        system = ("Jesteś doświadczonym risk managerem quant tradingu na krypto futures. "
+                  "Jesteś konkretny, ostrożny i nigdy nie kłamiesz. Odpowiadasz tylko JSON.")
+        obj = self.chat_json(prompt, system=system, max_tokens=250)
+        if not obj:
+            return fallback
+        action = str(obj.get("action", "take")).lower()
+        if action not in ("take", "skip", "adjust"):
+            action = "take"
+        try:
+            mult = float(obj.get("size_mult", 1.0))
+        except Exception:
+            mult = 1.0
+        mult = max(0.0, min(2.0, mult))
+        reason = str(obj.get("reason", ""))[:160]
+        return {"action": action, "size_mult": mult, "reason": reason or "AI bez komentarza"}

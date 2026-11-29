@@ -23,5 +23,5 @@ class StrategyBase:
     def __init__(self, cfg):
         self.cfg = cfg
 
-    def on_candle(self, candles: list, indicators: dict, market) -> Optional[Signal]:
+    def on_candle(self, candles: list, indicators: dict, market, htf_candles=None) -> Optional[Signal]:
         raise NotImplementedError

@@ -33,13 +33,6 @@ class ExchangeClient:
             except Exception as e:
                 log.warning("set_sandbox_mode failed: %s", e)
         await self.exchange.load_markets()
-        # lewar (tylko futures)
-        if self.cfg.market_type == "future" and self.cfg.leverage:
-            for sym in [self.cfg.symbol] if hasattr(self.cfg, "symbol") else []:
-                try:
-                    await self.exchange.set_leverage(self.cfg.leverage, sym)
-                except Exception as e:
-                    log.warning("set_leverage %s: %s", sym, e)
         log.info("Połączono z %s (testnet=%s)", name, self.cfg.testnet)
 
     async def close(self):
@@ -51,6 +44,26 @@ class ExchangeClient:
 
     async def fetch_ticker(self, symbol: str):
         return await self.exchange.fetch_ticker(symbol)
+
+    async def fetch_tickers(self, symbols=None):
+        """Jedno zapytanie o wiele tickerów (Bybit wspiera zbiorczo)."""
+        try:
+            return await self.exchange.fetch_tickers(symbols)
+        except Exception as e:
+            log.debug("fetch_tickers zbiorczo failed: %s", e)
+            out = {}
+            for s in (symbols or []):
+                try:
+                    out[s] = await self.exchange.fetch_ticker(s)
+                except Exception:
+                    pass
+            return out
+
+    async def set_leverage(self, leverage: int, symbol: str):
+        try:
+            await self.exchange.set_leverage(leverage, symbol)
+        except Exception as e:
+            log.debug("set_leverage %s: %s", symbol, e)
 
     async def fetch_orderbook(self, symbol: str, limit: int = 20):
         return await self.exchange.fetch_order_book(symbol, limit=limit)

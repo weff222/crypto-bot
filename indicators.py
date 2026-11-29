@@ -95,6 +95,41 @@ def spread_bps(bid: float, ask: float) -> float:
     return (ask - bid) / mid * 10000
 
 
+def atr_pct(candles, period: int = 14) -> List[Optional[float]]:
+    """ATR jako procent ceny - do filtra opłacalności względem fees."""
+    a = atr(candles, period)
+    out = []
+    for i, c in enumerate(candles):
+        if a[i] is None or c["close"] <= 0:
+            out.append(None)
+        else:
+            out.append(a[i] / c["close"])
+    return out
+
+
+def ema_slope(values: List[float], period: int = 20, lookback: int = 3) -> List[Optional[float]]:
+    """Nachylenie EMA w czasie (wartość bezwzględna, w jednostkach ceny)."""
+    e = ema(values, period)
+    out = [None] * len(values)
+    for i in range(lookback, len(values)):
+        if e[i] is None or e[i - lookback] is None:
+            continue
+        out[i] = (e[i] - e[i - lookback]) / lookback
+    return out
+
+
+def trend_from_htf(htf_candles, ema_period: int = 20, lookback: int = 1) -> int:
+    """Kierunek trendu nadrzędnego: 1 = wzrost, -1 = spadek, 0 = brak danych."""
+    if not htf_candles or len(htf_candles) < ema_period + lookback + 1:
+        return 0
+    closes = [c["close"] for c in htf_candles]
+    e = ema(closes, ema_period)
+    if e[-1] is None or e[-1 - lookback] is None:
+        return 0
+    diff = e[-1] - e[-1 - lookback]
+    return 1 if diff > 0 else (-1 if diff < 0 else 0)
+
+
 def compute_all(candles, cfg) -> dict:
     """Zwraca dict z listami wskaźników wyrównanymi do candles."""
     closes = _closes(candles)
@@ -103,6 +138,7 @@ def compute_all(candles, cfg) -> dict:
         "ema_slow": ema(closes, cfg.ema_slow),
         "rsi": rsi(closes, cfg.rsi_period),
         "atr": atr(candles, cfg.atr_period),
+        "atr_pct": atr_pct(candles, cfg.atr_period),
         "vol_sma": volume_sma(candles, cfg.volume_sma),
         "vwap": vwap(candles),
     }

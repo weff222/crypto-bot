@@ -1,13 +1,12 @@
 """
-Główna pętla bota. Multi-symbol, multi-strategy.
-Tryby: paper (domyślnie) / testnet / live (live zablokowany).
-Fazy: warmup (analiza) -> trading. Timer czasu trwania opcjonalny.
+Główna pętla bota. Multi-symbol, strategia TrendPullback + opcjonalny mózg AI.
+Tryby: paper (domyślnie) / testnet. Live zablokowany.
 """
 import asyncio
 import logging
-import time
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -18,190 +17,386 @@ from core.portfolio import Portfolio
 from core.risk import RiskManager
 from core.execution import Executor
 from core.ai_overlay import AIOverlay
-from strategies.mean_reversion_scalper import MeanReversionScalper
-from strategies.breakout import BreakoutScalper
-from indicators import compute_all
+from core.ai_trader import AITrader
+from strategies.trend_pullback import TrendPullback
+from indicators import compute_all, trend_from_htf
 from reporting import compute_metrics, format_report
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 log = logging.getLogger("main")
 
 
+def _tf_minutes(tf: str) -> int:
+    try:
+        n = int(tf[:-1])
+        return n * {"m": 1, "h": 60, "d": 1440}.get(tf[-1], 1)
+    except Exception:
+        return 15
+
+
 async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     def L(msg):
         log.info(msg)
         if log_callback:
-            log_callback(msg)
+            try:
+                log_callback(msg)
+            except Exception:
+                pass
+
+    err_ts = {}
+
+    def log_err(key, msg):
+        now = time.time()
+        if now - err_ts.get(key, 0) >= 60:
+            err_ts[key] = now
+            L(f"UWAGA {msg}")
 
     cfg.validate()
-    L(f"Start bota w trybie {cfg.mode}, kapitał={cfg.initial_capital}, symbols={cfg.symbols}")
-    L(f"Warmup={cfg.risk.warmup_sec}s, runtime={cfg.risk.runtime_sec}s (0=bez limitu), sizing={cfg.risk.position_sizing}")
+    state = state if state is not None else {}
+    state.update({
+        "running": True, "stop": False, "mode": cfg.mode,
+        "equity": cfg.initial_capital, "cash": cfg.initial_capital,
+        "total_pnl": 0.0, "trades": 0, "wins": 0, "winrate": 0.0,
+        "open_positions": [], "prices": {}, "warmup": cfg.risk.warmup_sec > 0,
+        "elapsed": 0.0, "cycle": 0, "signals": 0,
+        "ai_status": "LLM wyłączony", "ai_comment": "", "last_signal": "",
+        "start_ts": time.time(),
+    })
 
-    portfolio = Portfolio(cfg.initial_capital)
+    L(f"Start bota | tryb={cfg.mode} | kapitał={cfg.initial_capital} USDT | "
+      f"symboli={len(cfg.symbols)} | TF={cfg.strategy.timeframe} / trend {cfg.strategy.htf_timeframe}")
+    L(f"Strategia: TrendPullback (TP {cfg.strategy.tp_atr_mult}xATR, SL {cfg.strategy.sl_atr_mult}xATR, "
+      f"trailing po {cfg.strategy.trail_activate_atr}xATR)")
+
+    portfolio = Portfolio(cfg.initial_capital, leverage=cfg.exchange.leverage)
     risk = RiskManager(cfg, portfolio)
-    if state is None:
-        state = {}
-    state["running"] = True
-    state["mode"] = cfg.mode
-    state["equity"] = cfg.initial_capital
-    state["cash"] = cfg.initial_capital
-    state["open_positions"] = []
-    state["trades"] = 0
-    state["total_pnl"] = 0.0
-    state["prices"] = {}
-    state["last_signal"] = ""
-    state["start_ts"] = time.time()
-    state["runtime_sec"] = cfg.risk.runtime_sec
     ai = AIOverlay(cfg)
+    ai_trader = AITrader(cfg, ai)
     exchange = ExchangeClient(cfg.exchange)
-    await exchange.connect()
+    try:
+        await exchange.connect()
+    except Exception as e:
+        L(f"BŁĄD połączenia z giełdą: {e}")
+        state["running"] = False
+        return
 
-    markets = {}
-    for sym in cfg.symbols:
-        markets[sym] = MarketData(exchange, sym, cfg.strategy.timeframe, cfg.candle_limit)
-
-    strategies = {}
-    for sym in cfg.symbols:
-        strategies[sym] = [MeanReversionScalper(cfg.strategy), BreakoutScalper(cfg.strategy)]
-
+    markets = {s: MarketData(exchange, s, cfg.strategy.timeframe, cfg.candle_limit) for s in cfg.symbols}
+    strategies = {s: [TrendPullback(cfg.strategy)] for s in cfg.symbols}
     executor = Executor(cfg, exchange, portfolio, risk=risk, paper=(cfg.mode == "paper"))
+    tf_min = _tf_minutes(cfg.strategy.timeframe)
+
+    L("Pobieram dane startowe...")
+    res = await asyncio.gather(*[m.refresh_candles() for m in markets.values()], return_exceptions=True)
+    for sym, r in zip(markets.keys(), res):
+        if isinstance(r, Exception):
+            log_err(f"init:{sym}", f"nie pobrano świec {sym}: {r}")
+    res = await asyncio.gather(*[m.refresh_htf(cfg.strategy.htf_timeframe, cfg.htf_limit)
+                                 for m in markets.values()], return_exceptions=True)
+    for sym, r in zip(markets.keys(), res):
+        if isinstance(r, Exception):
+            log_err(f"inithtf:{sym}", f"nie pobrano trendu {sym}: {r}")
+    ok_markets = sum(1 for m in markets.values() if len(m.candles) >= 50 and len(m.htf_candles) >= cfg.strategy.htf_ema + 2)
+    L(f"Dane gotowe: {ok_markets}/{len(cfg.symbols)} symboli ma świece + trend.")
+
+    if ai.enabled:
+        L(f"AI: {ai.status()} | skan co {cfg.ai_scan_interval_sec}s, ocena sygnałów="
+          f"{'tak' if cfg.ai_review_signals else 'nie'}")
+    else:
+        L("AI: wyłączone (bot działa na regułach). Wklej klucz Gemini/OpenAI, aby włączyć mózg AI.")
 
     start_ts = time.time()
-    warmup_end = start_ts + cfg.risk.warmup_sec
+    warmup_end = start_ts + max(0, cfg.risk.warmup_sec)
     in_warmup = cfg.risk.warmup_sec > 0
     if in_warmup:
-        L(f"FAZA ANALIZY (warmup) przez {cfg.risk.warmup_sec}s - brak handlu, zbieranie danych")
+        L(f"FAZA ANALIZY przez {cfg.risk.warmup_sec}s - zbieram dane, bez handlu.")
 
-    last_report = time.time()
     last_candle_ts = {s: None for s in cfg.symbols}
-    bar_counter = {s: 0 for s in cfg.symbols}
+    last_candle_refresh = 0.0
+    last_htf_refresh = 0.0
+    last_report = 0.0
+    last_ai_scan = 0.0
+    last_warmup_log = 0.0
+    ind_cache = {}
+    atrs = {}
+
+    def market_info(sym, ind):
+        m = markets[sym]
+        rsi = ind["rsi"][-1] if ind and ind["rsi"] else 50.0
+        atrp = ind["atr_pct"][-1] if ind and ind["atr_pct"] else 0.0
+        last = m.candles[-1] if m.candles else {"volume": 0}
+        vs = ind["vol_sma"][-1] if ind and ind["vol_sma"] else 0
+        return {
+            "trend": trend_from_htf(m.htf_candles, cfg.strategy.htf_ema),
+            "rsi": rsi or 50.0,
+            "atr_pct": atrp or 0.0,
+            "vol_ratio": (last["volume"] / vs) if vs else 0.0,
+            "spread_bps": m.spread_bps(),
+            "chg1h": m.htf_change_pct(),
+        }
+
+    def cap_size(size, price):
+        max_notional = portfolio.equity() * max(2.0, portfolio.leverage)
+        max_size = max_notional / price if price > 0 else 0
+        free_notional = portfolio.free_margin() * portfolio.leverage * 0.98
+        return max(0.0, min(size, max_size, free_notional / price if price > 0 else 0))
 
     try:
         while True:
-            # timer czasu trwania
-            if cfg.risk.runtime_sec and (time.time() - start_ts) >= cfg.risk.runtime_sec:
-                L(f"Upłynął ustawiony czas ({cfg.risk.runtime_sec}s). Zatrzymuję.")
+            if state.get("stop"):
+                L("Zatrzymano przez użytkownika.")
                 break
-
+            now = time.time()
+            if cfg.risk.runtime_sec and (now - start_ts) >= cfg.risk.runtime_sec:
+                L(f"Minął ustawiony czas ({cfg.risk.runtime_sec}s). Stop.")
+                break
             risk.reset_day_if_needed()
 
-            # refresh all markets
-            for sym in cfg.symbols:
-                try:
-                    await markets[sym].refresh()
-                except Exception as e:
-                    L(f"refresh {sym} err: {e}")
-                await asyncio.sleep(0.4)
+            # 1) ceny live - jeden zbiorczy request
+            try:
+                tickers = await exchange.fetch_tickers(cfg.symbols)
+                for sym, t in (tickers or {}).items():
+                    if sym in markets:
+                        markets[sym].set_ticker(t)
+            except Exception as e:
+                log_err("tickers", f"tickery: {e}")
 
-            # warmup check
-            if in_warmup and time.time() >= warmup_end:
-                in_warmup = False
-                L("KONIEC FAZY ANALIZY -> rozpoczynam handel")
+            # 2) świece sygnałowe co candle_refresh_sec
+            if now - last_candle_refresh >= cfg.candle_refresh_sec:
+                res = await asyncio.gather(*[m.refresh_candles() for m in markets.values()],
+                                           return_exceptions=True)
+                for sym, r in zip(markets.keys(), res):
+                    if isinstance(r, Exception):
+                        log_err(f"candles:{sym}", f"świece {sym}: {r}")
+                last_candle_refresh = now
 
-            # per-symbol indicators
-            cycle_signals = []  # (signal, sym, strategy_name)
-            for sym in cfg.symbols:
-                market = markets[sym]
-                candles = market.candles
-                if not candles:
+            # 3) trend HTF co htf_refresh_sec
+            if now - last_htf_refresh >= cfg.htf_refresh_sec:
+                res = await asyncio.gather(*[m.refresh_htf(cfg.strategy.htf_timeframe, cfg.htf_limit)
+                                             for m in markets.values()], return_exceptions=True)
+                for sym, r in zip(markets.keys(), res):
+                    if isinstance(r, Exception):
+                        log_err(f"htf:{sym}", f"trend {sym}: {r}")
+                last_htf_refresh = now
+
+            # 4) ceny, nowe świece
+            prices = {}
+            new_candles = set()
+            for sym, m in markets.items():
+                if not m.candles:
                     continue
-                price = market.mid_price() or candles[-1]["close"]
-                portfolio.update_price(sym, price)
-                indicators = compute_all(candles, cfg.strategy)
+                px = m.mid_price() or m.candles[-1]["close"]
+                if px and px > 0:
+                    prices[sym] = px
+                    portfolio.update_price(sym, px)
+                cur = m.candles[-1]["timestamp"]
+                if cur != last_candle_ts[sym]:
+                    last_candle_ts[sym] = cur
+                    new_candles.add(sym)
 
-                killed, reason = risk.check_kill_switch()
-                if killed:
-                    L(f"KILL SWITCH: {reason}")
-                    raise SystemExit
+            if in_warmup and now >= warmup_end:
+                in_warmup = False
+                L("KONIEC FAZY ANALIZY -> start handlu.")
+                last_ai_scan = now  # pierwszy skan AI dopiero po interwale
 
-                await executor.manage_positions(price, bar_counter[sym])
+            # 5) zarządzanie pozycjami (trailing/TP/SL/time)
+            await executor.manage_all(prices, new_candles, atrs)
 
-                cur_ts = candles[-1]["timestamp"]
-                if cur_ts != last_candle_ts[sym]:
-                    last_candle_ts[sym] = cur_ts
-                    bar_counter[sym] += 1
-                    for strat in strategies[sym]:
-                        signal = strat.on_candle(candles, indicators, market)
-                        if signal and signal.confidence >= cfg.risk.min_confidence:
-                            cycle_signals.append((signal, sym, strat.__class__.__name__))
+            # 6) wskaźniki + sygnały tylko na nowej świecy
+            signals = []
+            for sym in cfg.symbols:
+                m = markets[sym]
+                if not m.candles:
+                    continue
+                ind = ind_cache.get(sym)
+                if sym in new_candles or ind is None:
+                    ind = compute_all(m.candles, cfg.strategy)
+                    ind_cache[sym] = ind
+                a = ind["atr"][-1] if ind["atr"] else 0
+                atrs[sym] = a or 0
+                if in_warmup or sym not in new_candles:
+                    continue
+                for strat in strategies[sym]:
+                    try:
+                        sig = strat.on_candle(m.candles, ind, m, m.htf_candles)
+                    except Exception as e:
+                        log_err(f"strat:{sym}", f"strategia {sym}: {e}")
+                        sig = None
+                    if sig and sig.confidence >= cfg.risk.min_confidence:
+                        signals.append((sig, sym, strat.name))
 
-            # trading phase
-            if not in_warmup:
-                if cfg.risk.auto_select and cycle_signals:
-                    # wybierz najlepszy sygnał (najwyższa confidence, potem R:R)
-                    best = max(cycle_signals, key=lambda x: (x[0].confidence, abs(x[0].take_profit - x[0].entry) / max(abs(x[0].entry - x[0].stop_loss), 1e-9)))
-                    sig, sym, sname = best
-                    market = markets[sym]
-                    price = market.mid_price() or market.candles[-1]["close"]
+            # 7) egzekucja sygnałów reguł
+            executed = 0
+            if not in_warmup and signals:
+                signals.sort(key=lambda x: x[0].confidence, reverse=True)
+                for sig, sym, sname in signals:
+                    if executed >= cfg.max_new_positions_per_cycle:
+                        break
+                    price = prices.get(sym)
+                    if not price:
+                        continue
+                    # dopasuj poziomy do aktualnej ceny
+                    delta = price - sig.entry
+                    sig.entry = price
+                    sig.stop_loss += delta
+                    sig.take_profit += delta
                     ok, why, size = risk.validate_signal(sig, price, sym)
-                    if ok:
-                        # AI overlay: przegląd sygnału
-                        ctx = f"otwarte={portfolio.open_count()}, equity={portfolio.equity():.2f}, trades_today={risk.trades_today}"
-                        decision = ai.review_signal(sig, sym, price, ctx)
-                        if decision["action"] == "skip":
-                            L(f"AI SKIP {sym}: {decision['reason']}")
+                    if not ok:
+                        continue
+                    ind = ind_cache.get(sym)
+                    mi = market_info(sym, ind) if ind else {}
+                    ai_reason = ""
+                    if ai.enabled and cfg.ai_review_signals:
+                        ctx = (f"equity={portfolio.equity():.2f} cash={portfolio.cash:.2f} "
+                               f"open={portfolio.open_count()}/{cfg.risk.max_open_positions} "
+                               f"day_pnl={portfolio.equity()-risk.day_start_equity:+.2f} "
+                               f"trades_dzis={risk.trades_today}")
+                        dec = await asyncio.to_thread(ai.review_signal, sig, sym, price, ctx, mi)
+                        if dec["action"] == "skip":
+                            L(f"AI SKIP {sym}: {dec['reason']}")
+                            continue
+                        if dec["action"] == "adjust":
+                            size = cap_size(size * dec["size_mult"], price)
+                            L(f"AI ADJUST {sym} x{dec['size_mult']:.2f}: {dec['reason']}")
                         else:
-                            if decision["action"] == "adjust":
-                                size = size * decision["size_mult"]
-                                L(f"AI ADJUST {sym}: x{decision['size_mult']:.2f} - {decision['reason']}")
-                            else:
-                                L(f"AI TAKE {sym}: {decision['reason']}")
-                            pos = await executor.open_position(sig, size, sym)
-                            if pos:
-                                L(f"SIGNAL {sig.side} {sym} @ {sig.entry:.4f} [{sname}] {sig.reason}")
-                    else:
-                        log.debug("odrzucono %s: %s", sym, why)
-                elif not cfg.risk.auto_select:
-                    for sig, sym, sname in cycle_signals:
-                        market = markets[sym]
-                        price = market.mid_price() or market.candles[-1]["close"]
+                            L(f"AI TAKE {sym}: {dec['reason']}")
+                        ai_reason = dec["reason"]
+                    size = cap_size(size, price)
+                    if size <= 0:
+                        continue
+                    pos = await executor.open_position(
+                        sig, size, sym, atr=atrs.get(sym), strategy=sname, ai_reason=ai_reason)
+                    if pos:
+                        executed += 1
+                        state["last_signal"] = f"{sig.side.upper()} {sym} @ {price:.6g}"
+                        L(f"WEJŚCIE {sig.side.upper()} {sym} @ {price:.6g} size={size:.6f} "
+                          f"[{sname}] {sig.reason}")
+
+            # 8) mózg AI: sam szuka okazji, gdy reguły nic nie dały
+            if (not in_warmup and executed == 0 and ai_trader.available()
+                    and now - last_ai_scan >= cfg.ai_scan_interval_sec
+                    and portfolio.open_count() < cfg.risk.max_open_positions):
+                last_ai_scan = now
+                snaps = []
+                for sym in cfg.symbols:
+                    m = markets[sym]
+                    ind = ind_cache.get(sym)
+                    if not ind or not m.candles or sym not in prices:
+                        continue
+                    mi = market_info(sym, ind)
+                    snaps.append({
+                        "symbol": sym, "price": prices[sym],
+                        "rsi": mi["rsi"], "atr_pct": mi["atr_pct"],
+                        "ema_fast": ind["ema_fast"][-1] or prices[sym],
+                        "ema_slow": ind["ema_slow"][-1] or prices[sym],
+                        "vol_ratio": mi["vol_ratio"], "trend": mi["trend"],
+                        "chg1h": mi["chg1h"], "spread_bps": mi["spread_bps"],
+                    })
+                risk_info = {
+                    "equity": portfolio.equity(), "cash": portfolio.cash,
+                    "open_count": portfolio.open_count(),
+                    "max_open": cfg.risk.max_open_positions,
+                    "day_pnl": portfolio.equity() - risk.day_start_equity,
+                    "trades_today": risk.trades_today,
+                }
+                positions_info = [{
+                    "symbol": p.symbol, "side": p.side, "entry": p.entry,
+                    "pnl": p.unrealized_pnl(prices.get(p.symbol, p.entry)),
+                } for p in portfolio.positions]
+                decision = await asyncio.to_thread(
+                    ai_trader.decide, snaps, positions_info, risk_info)
+                if decision is not None:
+                    state["ai_comment"] = decision.get("comment", "")
+                    if decision.get("comment"):
+                        L(f"AI SKAN: {decision['comment']}")
+                    for t in decision.get("trades", []):
+                        if executed >= cfg.max_new_positions_per_cycle:
+                            break
+                        sym = t["symbol"]
+                        price = prices.get(sym)
+                        atr = atrs.get(sym) or 0
+                        if not price or atr <= 0:
+                            continue
+                        side = t["side"]
+                        if side == "long":
+                            sl = price - cfg.strategy.sl_atr_mult * atr
+                            tp = price + cfg.strategy.tp_atr_mult * atr
+                        else:
+                            sl = price + cfg.strategy.sl_atr_mult * atr
+                            tp = price - cfg.strategy.tp_atr_mult * atr
+                        from strategies.base import Signal
+                        sig = Signal(side=side, entry=price, stop_loss=sl, take_profit=tp,
+                                     reason=f"AI: {t['reason']}", confidence=t["confidence"])
                         ok, why, size = risk.validate_signal(sig, price, sym)
-                        if ok:
-                            ctx = f"otwarte={portfolio.open_count()}, equity={portfolio.equity():.2f}"
-                            decision = ai.review_signal(sig, sym, price, ctx)
-                            if decision["action"] == "skip":
-                                L(f"AI SKIP {sym}: {decision['reason']}")
-                            else:
-                                if decision["action"] == "adjust":
-                                    size = size * decision["size_mult"]
-                                pos = await executor.open_position(sig, size, sym)
-                                if pos:
-                                    L(f"SIGNAL {sig.side} {sym} @ {sig.entry:.4f} [{sname}] {sig.reason}")
+                        if not ok:
+                            continue
+                        size = cap_size(size * max(0.4, min(2.0, t["size_pct"] / 5.0)), price)
+                        if size <= 0:
+                            continue
+                        hold_bars = max(1, int(t["hold_min"] / max(tf_min, 1)))
+                        pos = await executor.open_position(
+                            sig, size, sym, atr=atr, max_hold_bars=hold_bars,
+                            strategy="AI", ai_reason=t["reason"])
+                        if pos:
+                            executed += 1
+                            state["last_signal"] = f"AI {side.upper()} {sym} @ {price:.6g}"
+                            L(f"AI WEJŚCIE {side.upper()} {sym} @ {price:.6g} size={size:.6f} "
+                              f"hold~{t['hold_min']:.0f}min | {t['reason']}")
 
-            # aktualizuj stan dla GUI
-            if state is not None:
-                state["prices"] = {s: (markets[s].mid_price() or (markets[s].candles[-1]["close"] if markets[s].candles else 0)) for s in cfg.symbols if markets[s].candles}
-                state["equity"] = portfolio.equity()
-                state["cash"] = portfolio.cash
-                state["open_positions"] = [
-                    {"symbol": p.symbol, "side": p.side, "entry": p.entry, "size": p.size, "sl": p.stop_loss, "tp": p.take_profit, "pnl": p.unrealized_pnl(state["prices"].get(p.symbol, p.entry))}
-                    for p in portfolio.positions
-                ]
-                state["trades"] = len(portfolio.closed_trades)
-                state["total_pnl"] = sum(t.pnl for t in portfolio.closed_trades)
-                state["warmup"] = in_warmup
-                state["elapsed"] = time.time() - state["start_ts"]
+            # 9) kill switch
+            killed, reason = risk.check_kill_switch()
+            if killed:
+                L(f"KILL SWITCH: {reason}. Zatrzymuję bota.")
+                break
 
-            if in_warmup:
-                L(f"WARMUP: zebrano dane, otwartych={portfolio.open_count()}, pozycji w cyklu={len(cycle_signals)}")
+            # 10) stan dla GUI
+            closed = portfolio.closed_trades
+            wins = sum(1 for t in closed if t.pnl > 0)
+            state.update({
+                "equity": portfolio.equity(),
+                "cash": portfolio.cash,
+                "total_pnl": sum(t.pnl for t in closed),
+                "trades": len(closed),
+                "wins": wins,
+                "winrate": (wins / len(closed) * 100) if closed else 0.0,
+                "open_positions": [{
+                    "symbol": p.symbol, "side": p.side, "entry": p.entry, "size": p.size,
+                    "sl": p.stop_loss, "tp": p.take_profit, "bars": p.bars_held,
+                    "trail": p.trail_active, "strategy": p.strategy,
+                    "pnl": p.unrealized_pnl(prices.get(p.symbol, p.entry)),
+                } for p in portfolio.positions],
+                "prices": prices,
+                "warmup": in_warmup,
+                "elapsed": now - start_ts,
+                "cycle": state.get("cycle", 0) + 1,
+                "signals": len(signals),
+                "ai_status": ai.status(),
+                "ai_comment": ai_trader.last_comment,
+            })
 
-            if time.time() - last_report >= cfg.report_interval_sec:
-                last_report = time.time()
-                trades = [t.to_dict() for t in portfolio.closed_trades]
-                m = compute_metrics(trades)
-                rep = format_report(m, portfolio.equity(), portfolio.open_count())
-                L(rep)
+            if in_warmup and now - last_warmup_log >= 15:
+                last_warmup_log = now
+                L(f"ANALIZA: {int(max(0, warmup_end - now))}s do startu, "
+                  f"dane={ok_markets}/{len(cfg.symbols)}")
 
-            await asyncio.sleep(cfg.poll_interval_sec)
+            if now - last_report >= cfg.report_interval_sec:
+                last_report = now
+                m = compute_metrics([t.to_dict() for t in closed])
+                L(format_report(m, portfolio.equity(), portfolio.open_count()))
 
-    except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
-        L("Zatrzymano.")
+            await asyncio.sleep(max(0.5, cfg.poll_interval_sec))
+
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        L("Przerwano.")
+    except Exception as e:
+        log.exception("Nieoczekiwany błąd pętli")
+        L(f"BŁĄD KRYTYCZNY: {e}")
     finally:
-        if state is not None:
-            state["running"] = False
-        await exchange.close()
-        trades = [t.to_dict() for t in portfolio.closed_trades]
-        m = compute_metrics(trades)
+        state["running"] = False
+        try:
+            await exchange.close()
+        except Exception:
+            pass
+        m = compute_metrics([t.to_dict() for t in portfolio.closed_trades])
         L("=== FINAL ===")
         L(format_report(m, portfolio.equity(), portfolio.open_count()))
 
@@ -212,8 +407,10 @@ def main():
     p.add_argument("--mode", choices=["paper", "testnet"], default="paper")
     p.add_argument("--capital", type=float, default=None)
     p.add_argument("--symbols", type=str, default=None)
+    p.add_argument("--timeframe", type=str, default=None)
     p.add_argument("--warmup", type=int, default=None)
     p.add_argument("--runtime", type=int, default=None)
+    p.add_argument("--no-ai", action="store_true")
     args = p.parse_args()
 
     cfg = CONFIG
@@ -221,15 +418,16 @@ def main():
     if args.capital:
         cfg.initial_capital = args.capital
     if args.symbols:
-        cfg.symbols = [s.strip() for s in args.symbols.split(",")]
+        cfg.symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+    if args.timeframe:
+        cfg.strategy.timeframe = args.timeframe
     if args.warmup is not None:
         cfg.risk.warmup_sec = args.warmup
     if args.runtime is not None:
         cfg.risk.runtime_sec = args.runtime
-    if args.mode == "testnet":
-        cfg.exchange.testnet = True
-    if args.mode == "paper":
-        cfg.exchange.testnet = False
+    if args.no_ai:
+        cfg.llm.enabled = False
+    cfg.exchange.testnet = (args.mode == "testnet")
 
     asyncio.run(run_bot(cfg))
 
