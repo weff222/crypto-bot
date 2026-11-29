@@ -44,11 +44,11 @@ class StrategyConfig:
     atr_period: int = 14
     volume_sma: int = 20
     # wejście: pullback do EMA w kierunku trendu 1h
-    rsi_pullback_long: float = 48.0
-    rsi_pullback_short: float = 52.0
-    near_ema_atr: float = 0.8
-    volume_spike_mult: float = 0.6
-    min_atr_pct: float = 0.0005            # ATR/price min. 0.08% (opłaca się po fees)
+    rsi_pullback_long: float = 45.0
+    rsi_pullback_short: float = 55.0
+    near_ema_atr: float = 0.5
+    volume_spike_mult: float = 0.8
+    min_atr_pct: float = 0.0008            # ATR/price min. 0.08% (opłaca się po fees)
     max_spread_bps: float = 10.0
     # wyjście
     tp_atr_mult: float = 4.0
@@ -105,6 +105,7 @@ class BotConfig:
     report_interval_sec: int = 180
     ai_scan_interval_sec: int = 60         # AI sam skanuje rynek, gdy brak sygnałów
     ai_review_signals: bool = True          # AI ocenia sygnały z reguł
+    demo_mode: bool = False                # tryb demo: 5m, luźniejsze progi, więcej trade'ów (mniej dokładne)
     max_new_positions_per_cycle: int = 2
     risk: RiskConfig = field(default_factory=RiskConfig)
     strategy: StrategyConfig = field(default_factory=StrategyConfig)

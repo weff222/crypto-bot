@@ -166,6 +166,11 @@ class TradingApp:
         ttk.Checkbutton(cfgbox, text="Mózg AI (LLM)", variable=self.llm_enabled_var).grid(
             row=1, column=6, columnspan=2, sticky=tk.W, **pad)
 
+        self.demo_mode_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(cfgbox, text="Tryb demo (5m, więcej trade'ów)",
+                        variable=self.demo_mode_var).grid(
+            row=1, column=8, columnspan=2, sticky=tk.W, **pad)
+
         ttk.Label(cfgbox, text="Klucz API (Gemini/OpenAI):").grid(row=2, column=0, sticky=tk.W, **pad)
         self.apikey_var = tk.StringVar(value=CONFIG.llm.api_key or "")
         self.key_entry = ttk.Entry(cfgbox, textvariable=self.apikey_var, width=52, show="*")
@@ -227,6 +232,11 @@ class TradingApp:
                   wraplength=1000, justify=tk.LEFT).grid(
             row=5, column=0, columnspan=16, sticky=tk.W, padx=4)
 
+        self.hint_var = tk.StringVar(value="")
+        ttk.Label(live, textvariable=self.hint_var, foreground="#888",
+                  wraplength=1000, justify=tk.LEFT).grid(
+            row=6, column=0, columnspan=16, sticky=tk.W, padx=4)
+
         self.prices_text = tk.Text(live, height=3, state=tk.DISABLED,
                                    font=("Consolas", 8), bg="#f7f7f7", relief=tk.FLAT)
         self.prices_text.grid(row=3, column=0, columnspan=16, sticky=tk.EW, padx=4, pady=(3, 0))
@@ -274,6 +284,7 @@ class TradingApp:
         self.poll_var.set(str(s.get("poll", 3)))
         self.symbols_var.set(s.get("symbols", DEFAULT_SYMBOLS))
         self.llm_enabled_var.set(bool(s.get("ai_enabled", False)))
+        self.demo_mode_var.set(bool(s.get("demo_mode", False)))
         self.remember_key_var.set(bool(s.get("remember_key", False)))
         if s.get("remember_key") and s.get("api_key"):
             self.apikey_var.set(s["api_key"])
@@ -290,6 +301,7 @@ class TradingApp:
             "poll": self.poll_var.get(),
             "symbols": self.symbols_var.get(),
             "ai_enabled": self.llm_enabled_var.get(),
+            "demo_mode": self.demo_mode_var.get(),
             "remember_key": self.remember_key_var.get(),
             "api_key": self.apikey_var.get().strip() if self.remember_key_var.get() else "",
         }
@@ -389,6 +401,12 @@ class TradingApp:
                        f"TP {lt.get('tp',0):.6g} SL {lt.get('sl',0):.6g} | OTWARTY")
             self.last_trade_var.set(txt)
 
+        if self.running and not st.get("trades"):
+            self.hint_var.set("Strategia 15m: ~2-3 trade/godz. na 26 symboli. Uruchom na 1-2h żeby zobaczyć trade'y. "
+                              "Tryb demo (5m) daje więcej trade'ów (mniej dokładne).")
+        else:
+            self.hint_var.set("")
+
         prices = st.get("prices", {})
         if prices:
             items = [f"{k.split('/')[0]}={v:.6g}" for k, v in prices.items()]
@@ -453,6 +471,7 @@ class TradingApp:
         cfg.poll_interval_sec = max(1.0, poll)
         cfg.llm.api_key = self.apikey_var.get().strip()
         cfg.llm.enabled = bool(self.llm_enabled_var.get() or cfg.llm.api_key)
+        cfg.demo_mode = bool(self.demo_mode_var.get())
         cfg.exchange.testnet = (cfg.mode == "testnet")
 
         save_settings(self._collect_settings())

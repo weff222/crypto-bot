@@ -52,6 +52,21 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
             L(f"UWAGA {msg}")
 
     cfg.validate()
+    # tryb demo: 5m, luźniejsze progi, więcej trade'ów (mniej dokładne)
+    if getattr(cfg, "demo_mode", False):
+        cfg.strategy.timeframe = "5m"
+        cfg.strategy.htf_timeframe = "1h"
+        cfg.strategy.rsi_pullback_long = 48.0
+        cfg.strategy.rsi_pullback_short = 52.0
+        cfg.strategy.volume_spike_mult = 0.6
+        cfg.strategy.near_ema_atr = 0.8
+        cfg.strategy.min_atr_pct = 0.0005
+        cfg.strategy.tp_atr_mult = 3.0
+        cfg.strategy.sl_atr_mult = 1.0
+        cfg.strategy.trail_activate_atr = 1.0
+        cfg.strategy.trail_dist_atr = 0.8
+        cfg.strategy.max_hold_bars = 24
+        L("TRYB DEMO: 5m, luźniejsze progi (więcej trade'ów, mniejsza dokładność).")
     # limit symboli, żeby nie przekroczyć limitów API źródła danych
     if len(cfg.symbols) > 40:
         L(f"UWAGA: {len(cfg.symbols)} symboli -> ograniczam do 40 (limity API).")
