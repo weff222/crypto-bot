@@ -66,7 +66,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
         cfg.strategy.trail_activate_atr = 1.0
         cfg.strategy.trail_dist_atr = 0.8
         cfg.strategy.max_hold_bars = 24
-        L("TRYB DEMO: 5m, luźniejsze progi (więcej trade'ów, mniejsza dokładność).")
+        L("TRYB DEMO: 5m, luźniejsze progi.")
     # limit symboli, żeby nie przekroczyć limitów API źródła danych
     if len(cfg.symbols) > 40:
         L(f"UWAGA: {len(cfg.symbols)} symboli -> ograniczam do 40 (limity API).")
@@ -88,8 +88,8 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
       f"symboli={len(cfg.symbols)} | TF={cfg.strategy.timeframe} / trend {cfg.strategy.htf_timeframe}")
     L(f"Strategia: TrendPullback (TP {cfg.strategy.tp_atr_mult}xATR, SL {cfg.strategy.sl_atr_mult}xATR, "
       f"trailing po {cfg.strategy.trail_activate_atr}xATR)")
-    L("UWAGA: strategia 15m generuje ~2-3 trade/godz. na 26 symboli. "
-      "Pierwszy trade może pojawić się po 30-60 min. Użyj trybu demo (5m) dla szybszych trade'ów.")
+    L("Plan: po fazie analizy bot otwiera trade w kierunku trendu. "
+      "W logu jest cena kupna, cena sprzedaży (TP) i wynik w % oraz USDT.")
 
     portfolio = Portfolio(cfg.initial_capital, leverage=cfg.exchange.leverage)
     risk = RiskManager(cfg, portfolio)
@@ -153,12 +153,24 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     else:
         plan_target = cfg.plan_trades_per_hour  # na godzinę, bez limitu
         plan_horizon = 3600
-    L(f"PLAN: cel {plan_target} trade'ów w {'%ds' % cfg.risk.runtime_sec if cfg.risk.runtime_sec else 'godzinę'} "
-      f"({cfg.plan_trades_per_hour}/h). AI skan co {cfg.ai_scan_interval_sec}s.")
+    pace = max(45.0, plan_horizon / max(plan_target, 1))
+    opened_n = 0
+    L(f"PLAN: cel {plan_target} trade'ów w "
+      f"{'%ds' % cfg.risk.runtime_sec if cfg.risk.runtime_sec else 'godzinę'} "
+      f"(co ~{int(pace)}s). Pierwszy zaraz po analizie.")
+    base_thr = {
+        "rsi_l": cfg.strategy.rsi_pullback_long,
+        "rsi_s": cfg.strategy.rsi_pullback_short,
+        "vol": cfg.strategy.volume_spike_mult,
+        "near": cfg.strategy.near_ema_atr,
+        "atr": cfg.strategy.min_atr_pct,
+    }
     if in_warmup:
         L(f"FAZA ANALIZY przez {cfg.risk.warmup_sec}s - zbieram dane, bez handlu.")
 
     last_candle_ts = {s: None for s in cfg.symbols}
+    signaled_candle = {}
+    cur_ts = {}
     last_candle_refresh = 0.0
     last_htf_refresh = 0.0
     last_report = 0.0
@@ -197,6 +209,20 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
             now = time.time()
             if cfg.risk.runtime_sec and (now - start_ts) >= cfg.risk.runtime_sec:
                 L(f"Minął ustawiony czas ({cfg.risk.runtime_sec}s). Stop.")
+                for pos in list(portfolio.positions):
+                    px = prices.get(pos.symbol) or pos.entry
+                    entry = pos.entry
+                    await executor._close(pos, px, "koniec_czasu")
+                    if pos.side == "long":
+                        pct = (px - entry) / entry * 100 if entry else 0.0
+                    else:
+                        pct = (entry - px) / entry * 100 if entry else 0.0
+                    state["last_trade"] = {
+                        "symbol": pos.symbol, "side": pos.side,
+                        "entry": entry, "exit": px, "pct": pct, "usd": pos.pnl,
+                        "reason": "koniec_czasu", "buy_ts": pos.opened_at,
+                        "sell_ts": time.time(), "status": "closed",
+                    }
                 break
             risk.reset_day_if_needed()
 
@@ -246,6 +272,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     prices[sym] = px
                     portfolio.update_price(sym, px)
                 cur = m.candles[-1]["timestamp"]
+                cur_ts[sym] = cur
                 if cur != last_candle_ts[sym]:
                     last_candle_ts[sym] = cur
                     new_candles.add(sym)
@@ -278,26 +305,26 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
 
             # 6) wskaźniki + sygnały tylko na nowej świecy
             signals = []
-            # adaptacyjne progi: jeśli długo bez trade'a, luźniej
+            # luźniej tylko gdy długo brak trade'a; inaczej wróć do progu startowego (demo zostaje)
             time_since_trade = now - ((state.get("last_trade") or {}).get("buy_ts") or start_ts)
-            if time_since_trade > 1800:
+            if opened_n == 0 and time_since_trade > 1800:
                 cfg.strategy.rsi_pullback_long = 50.0
                 cfg.strategy.rsi_pullback_short = 50.0
-                cfg.strategy.volume_spike_mult = 0.5
-                cfg.strategy.near_ema_atr = 1.0
-                cfg.strategy.min_atr_pct = 0.0003
-            elif time_since_trade > 900:
-                cfg.strategy.rsi_pullback_long = 48.0
-                cfg.strategy.rsi_pullback_short = 52.0
-                cfg.strategy.volume_spike_mult = 0.6
-                cfg.strategy.near_ema_atr = 0.8
-                cfg.strategy.min_atr_pct = 0.0005
+                cfg.strategy.volume_spike_mult = min(base_thr["vol"], 0.5)
+                cfg.strategy.near_ema_atr = max(base_thr["near"], 1.0)
+                cfg.strategy.min_atr_pct = min(base_thr["atr"], 0.0003)
+            elif opened_n == 0 and time_since_trade > 900:
+                cfg.strategy.rsi_pullback_long = max(base_thr["rsi_l"], 48.0)
+                cfg.strategy.rsi_pullback_short = min(base_thr["rsi_s"], 52.0)
+                cfg.strategy.volume_spike_mult = min(base_thr["vol"], 0.6)
+                cfg.strategy.near_ema_atr = max(base_thr["near"], 0.8)
+                cfg.strategy.min_atr_pct = min(base_thr["atr"], 0.0005)
             else:
-                cfg.strategy.rsi_pullback_long = 45.0
-                cfg.strategy.rsi_pullback_short = 55.0
-                cfg.strategy.volume_spike_mult = 0.8
-                cfg.strategy.near_ema_atr = 0.5
-                cfg.strategy.min_atr_pct = 0.0008
+                cfg.strategy.rsi_pullback_long = base_thr["rsi_l"]
+                cfg.strategy.rsi_pullback_short = base_thr["rsi_s"]
+                cfg.strategy.volume_spike_mult = base_thr["vol"]
+                cfg.strategy.near_ema_atr = base_thr["near"]
+                cfg.strategy.min_atr_pct = base_thr["atr"]
             for sym in cfg.symbols:
                 m = markets[sym]
                 if not m.candles:
@@ -308,7 +335,8 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     ind_cache[sym] = ind
                 a = ind["atr"][-1] if ind["atr"] else 0
                 atrs[sym] = a or 0
-                if in_warmup or sym not in new_candles:
+                # oceniaj zamkniętą świecę od razu po analizie, nie czekaj na następną
+                if in_warmup or signaled_candle.get(sym) == cur_ts.get(sym):
                     continue
                 for strat in strategies[sym]:
                     try:
@@ -316,6 +344,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     except Exception as e:
                         log_err(f"strat:{sym}", f"strategia {sym}: {e}")
                         sig = None
+                    signaled_candle[sym] = cur_ts.get(sym)
                     if sig and sig.confidence >= cfg.risk.min_confidence:
                         signals.append((sig, sym, strat.name))
 
@@ -373,7 +402,10 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                             "tp": sig.take_profit, "status": "open",
                             "pct": None, "usd": None,
                         }
+                        opened_n += 1
+                        pct_plan = (sig.take_profit - price) / price * 100 if sig.side == "long" else (price - sig.take_profit) / price * 100
                         L(f"WEJŚCIE {sig.side.upper()} {sym} @ {price:.6g} size={size:.6f} "
+                          f"sprzedaż przy {sig.take_profit:.6g} ({pct_plan:+.2f}%) "
                           f"[{sname}] {sig.reason}")
 
             # 8) mózg AI: sam szuka okazji, gdy reguły nic nie dały
@@ -385,7 +417,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                 elapsed = now - start_ts
                 remaining_sec = (cfg.risk.runtime_sec - elapsed) if cfg.risk.runtime_sec else (plan_horizon - (elapsed % plan_horizon))
                 remaining_sec = max(1, remaining_sec)
-                done = state.get("trades", 0)
+                done = opened_n
                 behind = done < (plan_target * elapsed / max(plan_horizon, 1)) if cfg.risk.runtime_sec else (done < plan_target)
                 force = behind or (portfolio.open_count() == 0 and done == 0)
                 # dynamiczny interwał: jeśli w tyle, skanuj częściej
@@ -463,8 +495,88 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                                 "buy_ts": time.time(), "sl": sl, "tp": tp,
                                 "status": "open", "pct": None, "usd": None,
                             }
+                            opened_n += 1
                             L(f"AI WEJŚCIE {side.upper()} {sym} @ {price:.6g} size={size:.6f} "
                               f"hold~{t['hold_min']:.0f}min | {t['reason']}")
+
+            # 8b) plan czasu: jak reguły i AI nic nie otworzyły, wejdź w kierunku trendu
+            if not in_warmup and executed == 0 and portfolio.open_count() < cfg.risk.max_open_positions:
+                elapsed_trade = now - warmup_end
+                due = int(max(0.0, elapsed_trade) / pace) + 1
+                if cfg.risk.runtime_sec:
+                    due = min(due, plan_target)
+                if opened_n < due:
+                    best = None
+                    fallback = None
+                    for sym in cfg.symbols:
+                        m = markets[sym]
+                        ind = ind_cache.get(sym)
+                        price = prices.get(sym)
+                        atr = atrs.get(sym) or 0
+                        if not ind or not price or atr <= 0 or not m.candles:
+                            continue
+                        if portfolio.has_position_for(sym):
+                            continue
+                        trend = trend_from_htf(m.htf_candles, cfg.strategy.htf_ema)
+                        chg = m.change_pct(3)
+                        rsi_v = ind["rsi"][-1] if ind["rsi"] else 50.0
+                        rsi_v = 50.0 if rsi_v is None else rsi_v
+                        mom = "long" if chg >= 0 else "short"
+                        if trend > 0:
+                            side = "long"
+                        elif trend < 0:
+                            side = "short"
+                        else:
+                            side = mom
+                        # nie wchodź pod prąd świeżego ruchu (to łapało stop na szumie)
+                        agree = side == mom or abs(chg) < 0.08
+                        score = abs(chg) + (0.6 if agree else 0.0) + (0.25 if trend != 0 else 0.0)
+                        row = (score, sym, side, price, atr, chg, trend, rsi_v, agree)
+                        if agree and (best is None or score > best[0]):
+                            best = row
+                        if fallback is None or score > fallback[0]:
+                            fallback = row
+                    if best is None and fallback is not None and (now - warmup_end) > 90:
+                        best = fallback
+                    if best is not None:
+                        _, sym, side, price, atr, chg, trend, rsi_v, _agree = best
+                        # stop szerzej niż szum (min 0.40% albo 0.9×ATR), cel 1.65× stop
+                        sl_dist = max(price * 0.0040, atr * 0.9)
+                        tp_dist = sl_dist * 1.65
+                        if side == "long":
+                            sl, tp = price - sl_dist, price + tp_dist
+                        else:
+                            sl, tp = price + sl_dist, price - tp_dist
+                        from strategies.base import Signal
+                        sig = Signal(
+                            side=side, entry=price, stop_loss=sl, take_profit=tp,
+                            reason=(f"plan: trend={trend:+d} rsi={rsi_v:.0f} "
+                                    f"ruch3={chg:+.2f}%"),
+                            confidence=0.62,
+                        )
+                        ok, why, size = risk.validate_signal(sig, price, sym)
+                        if not ok:
+                            log_err(f"plan:{sym}", f"plan {sym} odrzucony: {why}")
+                        else:
+                            size = cap_size(size, price)
+                            hold_sec = min(max(60.0, pace * 0.55), max(60.0, pace * 0.9))
+                            if size > 0:
+                                pos = await executor.open_position(
+                                    sig, size, sym, atr=atr, strategy="Plan",
+                                    ai_reason=sig.reason, max_hold_sec=hold_sec)
+                                if pos:
+                                    executed += 1
+                                    opened_n += 1
+                                    state["last_signal"] = f"PLAN {side.upper()} {sym} @ {price:.6g}"
+                                    state["last_trade"] = {
+                                        "symbol": sym, "side": side, "entry": price,
+                                        "buy_ts": time.time(), "sl": sl, "tp": tp,
+                                        "status": "open", "pct": 0.0, "usd": 0.0,
+                                    }
+                                    aim = tp_dist / price * 100
+                                    L(f"PLAN WEJŚCIE {side.upper()} {sym} @ {price:.6g} "
+                                      f"sprzedaż {tp:.6g} ({aim:+.2f}%) "
+                                      f"albo po {int(hold_sec)}s | trend={trend:+d} ruch={chg:+.2f}%")
 
             # 9) kill switch
             killed, reason = risk.check_kill_switch()
@@ -488,7 +600,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                 "winrate": (wins / len(closed) * 100) if closed else 0.0,
                 "growth_pct": (equity - cfg.initial_capital) / cfg.initial_capital * 100,
                 "plan_target": plan_target,
-                "plan_done": state.get("trades", 0),
+                "plan_done": opened_n,
                 "plan_remaining_min": remaining_sec / 60.0,
                 "open_positions": [{
                     "symbol": p.symbol, "side": p.side, "entry": p.entry, "size": p.size,
@@ -505,6 +617,23 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                 "ai_comment": ai_trader.last_comment,
                 "last_trade": state.get("last_trade"),
             })
+            lt = state.get("last_trade") or {}
+            if lt.get("status") == "open":
+                px = prices.get(lt.get("symbol"))
+                entry = lt.get("entry") or 0
+                if px and entry:
+                    if lt.get("side") == "long":
+                        pct_now = (px - entry) / entry * 100
+                    else:
+                        pct_now = (entry - px) / entry * 100
+                    size_open = 0.0
+                    for p in portfolio.positions:
+                        if p.symbol == lt.get("symbol"):
+                            size_open = p.size
+                            break
+                    lt["pct"] = pct_now
+                    lt["usd"] = pct_now / 100.0 * entry * size_open
+                    state["last_trade"] = lt
 
             if in_warmup and now - last_warmup_log >= 15:
                 last_warmup_log = now

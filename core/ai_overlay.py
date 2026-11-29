@@ -19,6 +19,7 @@ class AIOverlay:
         self.provider = None
         self.model = None
         self._detected = False
+        self._detect_fail_until = 0.0
         self._fail_until = 0.0
         self._last_error = ""
         self._last_ok_ts = 0.0
@@ -59,6 +60,8 @@ class AIOverlay:
     def detect(self, force=False):
         if self._detected and not force:
             return self.provider, self.model
+        if not force and time.time() < self._detect_fail_until:
+            return None, None  # spróbuj ponownie za chwilę, nie spamuj API
         key = self.cfg.api_key.strip()
         if not key:
             return None, None
@@ -84,7 +87,8 @@ class AIOverlay:
                 self._last_error = f"{prov}: {e}"
                 model = None
             if not model and prov == "gemini":
-                for fallback_model in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-2.5-flash", "gemini-2.0-flash-lite"):
+                for fallback_model in ("gemini-3.1-flash-lite", "gemini-flash-latest",
+                                       "gemini-3.5-flash", "gemini-3.8-flash"):
                     try:
                         if self._probe_gemini(key, fallback_model):
                             model = fallback_model
@@ -97,7 +101,9 @@ class AIOverlay:
                 self._last_error = ""
                 log.info("Wykryto LLM: %s / %s", prov, model)
                 return prov, model
-        self._detected = True
+        # nie blokuj na zawsze: za minutę spróbuj wykryć model ponownie
+        self._detected = False
+        self._detect_fail_until = time.time() + 60
         self.provider = self.model = None
         return None, None
 
@@ -113,36 +119,60 @@ class AIOverlay:
             if not name:
                 continue
             low = name.lower()
-            if any(x in low for x in ("embedding", "aqa", "imagen", "veo")):
+            if any(x in low for x in ("embedding", "aqa", "imagen", "veo", "image",
+                                      "tts", "transcribe", "computer-use", "preview")):
+                continue
+            # modele 2.x wycofane dla nowych użytkowników (API zwraca 404)
+            if low.startswith("gemini-2."):
                 continue
             cands.append(name)
         if not cands:
             return None
 
+        def ver(n):
+            import re
+            m = re.search(r"gemini-(\d+(?:\.\d+)?)", n)
+            return float(m.group(1)) if m else 0.0
+
         def score(n):
-            s = 0.0
-            if "2.5" in n: s += 500
-            elif "2.0" in n: s += 400
-            elif "1.5" in n: s += 300
-            if "flash" in n: s += 50
-            if "lite" in n: s -= 20
-            if "pro" in n: s += 10
-            if "exp" in n or "preview" in n: s -= 5
+            # wyższa wersja = nowszy model; flash szybszy i tańszy niż pro
+            s = ver(n) * 1000
+            if "flash" in n: s += 20
+            if "pro" in n: s += 5
             return s
 
         cands.sort(key=score, reverse=True)
-        return cands[0]
+        # sprawdź kilka najnowszych, weź pierwszy który faktycznie odpowiada
+        for name in cands[:4]:
+            try:
+                if self._probe_gemini(key, name):
+                    return name
+            except Exception:
+                continue
+        # pewny fallback: lekki model, który działa nawet gdy nowe są przeciążone
+        for name in ("gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3.5-flash"):
+            if name in cands or name in ("gemini-flash-latest", "gemini-3.1-flash-lite"):
+                try:
+                    if self._probe_gemini(key, name):
+                        return name
+                except Exception:
+                    continue
+        return None
 
     def _probe_gemini(self, key, model):
         """Sprawdź czy model działa (minimalne zapytanie)."""
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-        body = {"contents": [{"parts": [{"text": "hi"}]}],
-                "generationConfig": {"maxOutputTokens": 5}}
+        body = {"contents": [{"parts": [{"text": "Reply OK"}]}],
+                "generationConfig": {"maxOutputTokens": 10,
+                                     "thinkingConfig": {"thinkingBudget": 0}}}
         data = json.dumps(body).encode()
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=6) as r:
             resp = json.loads(r.read())
         return bool(resp.get("candidates"))
+
+    def _detect_openai(self, key):
+        """Wykryj najlepszy dostępny model OpenAI."""
         req = urllib.request.Request(
             "https://api.openai.com/v1/models",
             headers={"Authorization": f"Bearer {key}"},
@@ -256,6 +286,11 @@ class AIOverlay:
                 pass
             self._last_error = f"HTTP {e.code}: {body}"
             self._fail_until = time.time() + 30
+            # 404 = model wycofany -> wymuś ponowną detekcję przy następnym wywołaniu
+            if e.code == 404:
+                self._detected = False
+                self.provider = self.model = None
+                log.warning("LLM model niedostępny (404) - ponowna detekcja przy następnym wywołaniu")
             log.warning("LLM HTTP %s: %s", e.code, body)
             return None
         except Exception as e:

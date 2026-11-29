@@ -101,8 +101,16 @@ class RiskManager:
             notional = allowed
             size_base = notional / signal.entry
 
-        if size_base <= 0 or notional < 5.0:
-            return False, "size za mały (<5 USDT)", 0.0
+        if size_base <= 0:
+            return False, "size za mały", 0.0
+        if notional < 5.0:
+            # przy małym kapitale albo ciasnym stopie podnieś do 5 USDT, jeśli margines starcza
+            margin_need = 5.0 / max(self.portfolio.leverage, 1.0)
+            if eq >= 5 and margin_need <= free * 0.98:
+                notional = 5.0
+                size_base = notional / signal.entry
+            else:
+                return False, "size za mały (<5 USDT)", 0.0
 
         return True, "ok", size_base
 

@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import CONFIG
 from main import run_bot
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".config", "kryptobot")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 
@@ -393,17 +393,33 @@ class TradingApp:
         if lt:
             sym = lt.get("symbol", "")
             side = (lt.get("side") or "").upper()
+
+            def hhmmss(ts):
+                try:
+                    return time.strftime("%H:%M:%S", time.localtime(float(ts)))
+                except Exception:
+                    return "--:--:--"
+
             status = lt.get("status", "open")
             if status == "closed":
                 pct = lt.get("pct") or 0.0
                 usd = lt.get("usd") or 0.0
                 reason = lt.get("reason") or ""
-                txt = (f"Ostatni trade: {sym} {side} | wejście {lt.get('entry',0):.6g} → "
-                       f"wyjście {lt.get('exit',0):.6g} | {pct:+.2f}% | {usd:+.2f} USDT | "
+                txt = (f"Ostatni trade: {sym} {side} | kupno {hhmmss(lt.get('buy_ts'))} "
+                       f"po {lt.get('entry',0):.6g} → sprzedaż {hhmmss(lt.get('sell_ts'))} "
+                       f"po {lt.get('exit',0):.6g} | {pct:+.2f}% | {usd:+.2f} USDT | "
                        f"powód: {reason}")
             else:
-                txt = (f"Ostatni trade: {sym} {side} | wejście {lt.get('entry',0):.6g} | "
-                       f"TP {lt.get('tp',0):.6g} SL {lt.get('sl',0):.6g} | OTWARTY")
+                pct = lt.get("pct")
+                usd = lt.get("usd")
+                live = ""
+                if pct is not None:
+                    live = f" | teraz {pct:+.2f}%"
+                    if usd is not None:
+                        live += f" ({usd:+.2f} USDT)"
+                txt = (f"Ostatni trade: {sym} {side} | kupno {hhmmss(lt.get('buy_ts'))} "
+                       f"po {lt.get('entry',0):.6g} | sprzedaż przy {lt.get('tp',0):.6g} | "
+                       f"SL {lt.get('sl',0):.6g}{live} | OTWARTY")
             self.last_trade_var.set(txt)
 
         # Plan
@@ -414,9 +430,9 @@ class TradingApp:
             self.plan_var.set(f"Plan: {pd}/{pt} trade'ów | zostało {prm:.0f} min | "
                               f"{'W TYLE - AI działa agresywniej' if pd < pt * 0.5 and prm < pt * 20 else 'na czasie'}")
 
-        if self.running and not st.get("trades"):
-            self.hint_var.set("Strategia 15m: ~2-3 trade/godz. na 26 symboli. Pierwszy trade po 30-60 min. "
-                              "Tryb demo (5m) daje więcej trade'ów (mniej dokładne). AI skan co 30s.")
+        if self.running and not st.get("plan_done"):
+            self.hint_var.set("Po analizie bot otwiera trade według planu czasu. "
+                              "Widać cenę kupna, planowaną sprzedaż i wynik %.")
         else:
             self.hint_var.set("")
 

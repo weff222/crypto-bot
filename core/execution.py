@@ -24,7 +24,8 @@ class Executor:
     # ---------- otwieranie ----------
     async def open_position(self, signal: Signal, size_base: float, symbol: str,
                             atr: float = 0.0, max_hold_bars: Optional[int] = None,
-                            strategy: str = "", ai_reason: str = "") -> Optional[Position]:
+                            strategy: str = "", ai_reason: str = "",
+                            max_hold_sec: float = 0.0) -> Optional[Position]:
         side_ccxt = "buy" if signal.side == "long" else "sell"
         notional = size_base * signal.entry
         if notional <= 0 or size_base <= 0:
@@ -49,6 +50,7 @@ class Executor:
             strategy=strategy,
             confidence=signal.confidence,
             ai_reason=ai_reason,
+            max_hold_sec=max_hold_sec or 0.0,
         )
 
         if self.mode == "paper":
@@ -141,6 +143,19 @@ class Executor:
             if price is None or price <= 0:
                 continue
             atr = atrs.get(pos.symbol, pos.atr)
+            hold_sec = getattr(pos, "max_hold_sec", 0) or 0
+            if hold_sec and (time.time() - pos.opened_at) >= hold_sec:
+                if pos.side == "long":
+                    pct_now = (price - pos.entry) / pos.entry * 100 if pos.entry else 0.0
+                else:
+                    pct_now = (pos.entry - price) / pos.entry * 100 if pos.entry else 0.0
+                extends = getattr(pos, "hold_extends", 0)
+                # zysk powyżej opłat — zamknij; strata — daj jeszcze chwilę, max 3 razy
+                if pct_now >= 0.08 or extends >= 3:
+                    await self._close(pos, price, "time_exit")
+                    continue
+                pos.hold_extends = extends + 1
+                pos.max_hold_sec = hold_sec + 45
             if pos.symbol in new_candle_symbols:
                 pos.bars_held += 1
             # do trailingu używamy ceny; high/low = price (live, brak OHLC w tym momencie)

@@ -40,6 +40,8 @@ class Position:
     confidence: float = 0.0
     ai_reason: str = ""
     margin: float = 0.0
+    max_hold_sec: float = 0.0
+    hold_extends: int = 0
 
     def unrealized_pnl(self, price: float) -> float:
         if self.side == "long":
