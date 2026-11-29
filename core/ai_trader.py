@@ -111,7 +111,11 @@ class AITrader:
 
         allow_short = bool(risk_info.get("allow_short", True))
         remaining_min = float(risk_info.get("remaining_min", 60) or 60)
+        # AI wybiera długość pozycji, ale nigdy poza czas ustawiony przez użytkownika.
         max_hold = max(10.0, min(240.0, remaining_min * 0.9))
+        hard_cap = float(risk_info.get("max_hold_min", 0) or 0)
+        if hard_cap > 0:
+            max_hold = min(max_hold, hard_cap)
         ctx = self.build_context(
             snapshots, positions, risk_info, world=risk_info.get("world"))
 

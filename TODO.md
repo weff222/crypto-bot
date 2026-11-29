@@ -1,6 +1,14 @@
 # TODO - Krypto Bot v1.3.0
 
-## Zmiany w tej rundzie (zweryfikowane)
+## Lokalne zmiany po v1.3.0 (nieopublikowane)
+- W oknie głównym są teraz widoczne: czas działania, warmup i **maks. czas pozycji**
+  (`0` = AI decyduje w ramach czasu bota). AI nie może przekroczyć ustawionego limitu.
+- W „Ustawieniach dodatkowych" dodano: cel trade'ów na godzinę, częstotliwość skanu AI,
+  maks. liczbę nowych pozycji na cykl i maks. liczbę otwartych pozycji.
+- Wszystkie nowe pola są zapisywane w `~/.config/kryptobot/settings.json`.
+- Naprawiono błąd układu okna „Ustawienia dodatkowe" (widgety użytkowały złego rodzica).
+
+## Zmiany w v1.3.0 (zweryfikowane i opublikowane)
 - `core/ai_trader.py`: nowy prompt wymaga od Gemini/OpenAI analizy **historii monety
   (również danych z warmup)**, **sytuacji na świecie**, **prawdopodobnej przyczyny
   spadków** i **realności zysku w dostępnym czasie**. Trade bez uzasadnienia jest odrzucany.
@@ -39,4 +47,5 @@
 
 ## Status uploadu
 - **Opublikowano v1.3.0**: https://github.com/weff222/crypto-bot/releases/tag/v1.3.0
+- Zmiany z sekcji „Lokalne zmiany po v1.3.0" **nie są jeszcze opublikowane**.
 - Poprzednie wydanie: v1.2.2 (`aeff0cd`).

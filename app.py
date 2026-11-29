@@ -32,6 +32,7 @@ SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 
 DEFAULT_SYMBOLS = ",".join(CURATED_SYMBOLS)
 TF_HTF = {"1m": "15m", "5m": "1h", "15m": "1h", "1h": "4h"}
+TF_MIN = {"1m": 1, "5m": 5, "15m": 15, "1h": 60}
 DIRECTIONS = ["Long + Short", "Tylko Long"]
 LEVERAGES = ["1x (bez dźwigni)", "2x", "3x"]
 
@@ -113,6 +114,11 @@ class TradingApp:
         self.sizing_var = tk.StringVar(value="risk")
         self.pct_var = tk.StringVar(value="20")
         self.poll_var = tk.StringVar(value="3")
+        self.max_hold_var = tk.StringVar(value="0")
+        self.plan_var = tk.StringVar(value="4")
+        self.scan_var = tk.StringVar(value="20")
+        self.max_new_var = tk.StringVar(value="3")
+        self.max_open_var = tk.StringVar(value="8")
         self.ai_review_var = tk.BooleanVar(value=True)
         self.demo_var = tk.BooleanVar(value=False)
 
@@ -205,6 +211,18 @@ class TradingApp:
         ttk.Checkbutton(cfgbox, text="Dane o świecie (sentymant, kapitalizacja, newsy)",
                         variable=self.world_var).grid(
             row=4, column=6, columnspan=2, sticky=tk.W, **pad)
+
+        ttk.Label(cfgbox, text="Czas działania (s, 0=bez limitu):").grid(
+            row=5, column=0, columnspan=2, sticky=tk.W, **pad)
+        ttk.Entry(cfgbox, textvariable=self.runtime_var, width=12).grid(
+            row=5, column=2, sticky=tk.W, **pad)
+        ttk.Label(cfgbox, text="Warmup (s):").grid(row=5, column=3, sticky=tk.W, **pad)
+        ttk.Entry(cfgbox, textvariable=self.warmup_var, width=8).grid(
+            row=5, column=4, sticky=tk.W, **pad)
+        ttk.Label(cfgbox, text="Maks. czas pozycji (min, 0=AI):").grid(
+            row=5, column=5, columnspan=2, sticky=tk.W, **pad)
+        ttk.Entry(cfgbox, textvariable=self.max_hold_var, width=8).grid(
+            row=5, column=7, sticky=tk.W, **pad)
 
         # --- przyciski ---
         btns = ttk.Frame(self.root)
@@ -304,6 +322,11 @@ class TradingApp:
         self.sizing_var.set(s.get("sizing", "risk"))
         self.pct_var.set(str(s.get("pct", 20)))
         self.poll_var.set(str(s.get("poll", 3)))
+        self.max_hold_var.set(str(s.get("max_hold", 0)))
+        self.plan_var.set(str(s.get("plan_per_hour", 4)))
+        self.scan_var.set(str(s.get("ai_scan", 20)))
+        self.max_new_var.set(str(s.get("max_new", 3)))
+        self.max_open_var.set(str(s.get("max_open", 8)))
         saved_symbols = DEFAULT_SYMBOLS if upgraded else s.get("symbols", DEFAULT_SYMBOLS)
         self.symbols_var.set(",".join(curated_symbols(saved_symbols)))
         self.llm_enabled_var.set(bool(s.get("ai_enabled", False)))
@@ -329,6 +352,11 @@ class TradingApp:
             "sizing": self.sizing_var.get(),
             "pct": self.pct_var.get(),
             "poll": self.poll_var.get(),
+            "max_hold": self.max_hold_var.get(),
+            "plan_per_hour": self.plan_var.get(),
+            "ai_scan": self.scan_var.get(),
+            "max_new": self.max_new_var.get(),
+            "max_open": self.max_open_var.get(),
             "symbols": self.symbols_var.get(),
             "ai_enabled": self.llm_enabled_var.get(),
             "ai_review": self.ai_review_var.get(),
@@ -488,6 +516,11 @@ class TradingApp:
         runtime = safe_int(self.runtime_var.get(), 0)
         pct = safe_float(self.pct_var.get(), 20) / 100.0
         poll = safe_float(self.poll_var.get(), 3)
+        max_hold = safe_int(self.max_hold_var.get(), 60)
+        plan_per_hour = safe_int(self.plan_var.get(), 4)
+        ai_scan = safe_int(self.scan_var.get(), 20)
+        max_new = safe_int(self.max_new_var.get(), 3)
+        max_open = safe_int(self.max_open_var.get(), 8)
         if capital <= 0:
             messagebox.showerror("Błąd", "Kapitał musi być większy od 0.")
             return
@@ -509,6 +542,14 @@ class TradingApp:
         cfg.strategy.htf_timeframe = htf
         cfg.risk.warmup_sec = max(0, warmup)
         cfg.risk.runtime_sec = max(0, runtime)
+        cfg.risk.max_hold_min = max(0, min(240, max_hold))
+        tf_min = TF_MIN.get(tf, 15)
+        cfg.strategy.max_hold_bars = (max(1, int(max_hold / tf_min))
+                                      if max_hold > 0 else 64)
+        cfg.plan_trades_per_hour = max(1, min(60, plan_per_hour))
+        cfg.ai_scan_interval_sec = max(5, min(300, ai_scan))
+        cfg.max_new_positions_per_cycle = max(1, min(8, max_new))
+        cfg.risk.max_open_positions = max(1, min(20, max_open))
         cfg.risk.position_sizing = self.sizing_var.get()
         cfg.risk.position_size_pct = pct
         cfg.risk.allow_short = self.direction_var.get() == DIRECTIONS[0]
@@ -644,25 +685,29 @@ class TradingApp:
     def open_advanced(self):
         win = tk.Toplevel(self.root)
         win.title("Ustawienia dodatkowe (opcjonalne)")
-        win.geometry("470x430")
+        win.geometry("470x560")
         win.transient(self.root)
         ttk.Label(win, text="Zostaw domyślne, jeśli nie wiesz, co to robi.",
                   padding=8, foreground="#666").pack(anchor=tk.W)
 
-        rows = [
-            ("Interwał", ttk.Combobox(win, textvariable=self.tf_var,
-                                     values=["auto", "1m", "5m", "15m", "1h"],
-                                     width=16, state="readonly")),
-            ("Warmup (s)", ttk.Entry(win, textvariable=self.warmup_var, width=16)),
-            ("Czas działania (s, 0=bez limitu)", ttk.Entry(win, textvariable=self.runtime_var, width=16)),
-            ("Wielkość pozycji", ttk.Combobox(win, textvariable=self.sizing_var,
-                                             values=["risk", "pct", "full"],
-                                             width=16, state="readonly")),
-            ("% kapitału (dla pct)", ttk.Entry(win, textvariable=self.pct_var, width=16)),
-            ("Odświeżanie (s)", ttk.Entry(win, textvariable=self.poll_var, width=16)),
-        ]
         f = ttk.Frame(win, padding=8)
         f.pack(fill=tk.X)
+        rows = [
+            ("Interwał", ttk.Combobox(f, textvariable=self.tf_var,
+                                     values=["auto", "1m", "5m", "15m", "1h"],
+                                     width=16, state="readonly")),
+            ("Warmup (s)", ttk.Entry(f, textvariable=self.warmup_var, width=16)),
+            ("Czas działania (s, 0=bez limitu)", ttk.Entry(f, textvariable=self.runtime_var, width=16)),
+            ("Wielkość pozycji", ttk.Combobox(f, textvariable=self.sizing_var,
+                                             values=["risk", "pct", "full"],
+                                             width=16, state="readonly")),
+            ("% kapitału (dla pct)", ttk.Entry(f, textvariable=self.pct_var, width=16)),
+            ("Odświeżanie (s)", ttk.Entry(f, textvariable=self.poll_var, width=16)),
+            ("Trade'y na godzinę (cel)", ttk.Entry(f, textvariable=self.plan_var, width=16)),
+            ("Skan AI co (s)", ttk.Entry(f, textvariable=self.scan_var, width=16)),
+            ("Max nowych na cykl", ttk.Entry(f, textvariable=self.max_new_var, width=16)),
+            ("Max otwartych pozycji", ttk.Entry(f, textvariable=self.max_open_var, width=16)),
+        ]
         for i, (label, widget) in enumerate(rows):
             ttk.Label(f, text=label).grid(row=i, column=0, sticky=tk.W, pady=4)
             widget.grid(row=i, column=1, sticky=tk.W, pady=4)
@@ -687,6 +732,11 @@ class TradingApp:
         self.sizing_var.set("risk")
         self.pct_var.set("20")
         self.poll_var.set("3")
+        self.max_hold_var.set("0")
+        self.plan_var.set("4")
+        self.scan_var.set("20")
+        self.max_new_var.set("3")
+        self.max_open_var.set("8")
         self.ai_review_var.set(True)
         self.demo_var.set(False)
         self._refresh_symbols_label()
@@ -701,7 +751,9 @@ class TradingApp:
             "Dźwignia 1x oznacza handel bez dźwigni.\n"
             "4. Z AI bot analizuje historię monet, świat (akcje, sentymant, newsy) "
             "i odrzuca tradesy, których nie da się zarobić w dostępnym czasie.\n"
-            "5. Akcje (AAPL, TSLA, NVDA, MSFT, AMD) są tylko kontekstem — nie handlujemy nimi.")
+            "5. Akcje (AAPL, TSLA, NVDA, MSFT, AMD) są tylko kontekstem — nie handlujemy nimi.\n"
+            "6. Czas masz pod kontrolą: w oknie głównym ustawiasz czas działania, warmup i "
+            "maks. czas pozycji. AI wybiera długość pozycji tylko w tych granicach.")
 
     # ---------- test AI ----------
     def test_api(self):

@@ -521,6 +521,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     "allow_short": cfg.risk.allow_short,
                     "leverage": cfg.exchange.leverage,
                     "runtime_sec": cfg.risk.runtime_sec,
+                    "max_hold_min": cfg.risk.max_hold_min,
                     "world": world,
                 }
                 positions_info = [{

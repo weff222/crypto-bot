@@ -52,6 +52,7 @@ class RiskConfig:
     min_confidence: float = 0.0
     warmup_sec: int = 30                   # faza analizy przed handlem
     runtime_sec: int = 0                   # 0 = bez limitu
+    max_hold_min: int = 0                  # twardy limit czasu pozycji; 0 = AI decyduje
 
 
 @dataclass
