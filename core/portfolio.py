@@ -3,11 +3,14 @@
 Position: otwarta pozycja z entry, side, size, sl, tp, opened_at.
 Portfolio: equity, realized pnl, lista pozycji, equity curve.
 Multi-symbol: equity liczone z last_prices per symbol.
+
+Dodatkowo: MFE/MAE w R (do oceny, ile zysku pozycja oddała) oraz
+częściowe zamykanie (partial TP).
 """
 import time
 import logging
 from dataclasses import dataclass, asdict
-from typing import List, Optional, Dict, Union
+from typing import List, Optional, Dict
 
 log = logging.getLogger("portfolio")
 
@@ -34,6 +37,7 @@ class Position:
     # trailing / metadane
     atr: float = 0.0
     initial_stop: float = 0.0
+    initial_risk: float = 0.0
     trail_active: bool = False
     peak_price: float = 0.0
     strategy: str = ""
@@ -42,6 +46,41 @@ class Position:
     margin: float = 0.0
     max_hold_sec: float = 0.0
     hold_extends: int = 0
+    # jakość trade'a
+    mfe_r: float = 0.0
+    mae_r: float = 0.0
+    mfe_price: float = 0.0
+    mae_price: float = 0.0
+    partial_done: bool = False
+    gross_realized: float = 0.0
+
+    def risk_per_unit(self) -> float:
+        return self.initial_risk or abs(self.entry - self.initial_stop) or 0.0
+
+    def r_now(self, price: float) -> float:
+        rpu = self.risk_per_unit()
+        if rpu <= 0 or price <= 0:
+            return 0.0
+        move = (price - self.entry) if self.side == "long" else (self.entry - price)
+        return move / rpu
+
+    def update_extremes(self, high: float, low: float):
+        if high <= 0 or low <= 0:
+            return
+        best = high if self.side == "long" else low
+        worst = low if self.side == "long" else high
+        r_best = self.r_now(best)
+        r_worst = self.r_now(worst)
+        if r_best > self.mfe_r:
+            self.mfe_r = r_best
+            self.mfe_price = best
+        elif not self.mfe_price:
+            self.mfe_price = best
+        if r_worst < self.mae_r:
+            self.mae_r = r_worst
+            self.mae_price = worst
+        elif not self.mae_price:
+            self.mae_price = worst
 
     def unrealized_pnl(self, price: float) -> float:
         if self.side == "long":
@@ -53,7 +92,7 @@ class Position:
 
 
 class Portfolio:
-    def __init__(self, initial_capital: float, fee_rate: float = 0.0004, leverage: float = 2.0):
+    def __init__(self, initial_capital: float, fee_rate: float = 0.00055, leverage: float = 1.0):
         self.initial_capital = initial_capital
         self.cash = initial_capital
         self.fee_rate = fee_rate
@@ -75,24 +114,54 @@ class Portfolio:
     def open_position(self, pos: Position):
         fee = pos.notional * self.fee_rate
         pos.fee += fee
+        if pos.initial_risk <= 0:
+            pos.initial_risk = abs(pos.entry - pos.stop_loss)
+        if not pos.initial_stop:
+            pos.initial_stop = pos.stop_loss
         pos.margin = pos.notional / self.leverage
         self.cash -= pos.margin + fee
         self.positions.append(pos)
         self.last_prices[pos.symbol] = pos.entry
 
+    def partial_close(self, pos: Position, exit_price: float, qty: float, reason: str):
+        """Zamyka część pozycji, resztę zostawia otwartą (partial TP)."""
+        if pos.status != "open" or qty <= 0:
+            return
+        qty = min(qty, pos.size)
+        if qty >= pos.size * 0.999:
+            self.close_position(pos, exit_price, reason)
+            return
+        part = qty / pos.size
+        margin_part = pos.margin * part
+        gross = ((exit_price - pos.entry) if pos.side == "long"
+                 else (pos.entry - exit_price)) * qty
+        fee = qty * exit_price * self.fee_rate
+        pos.size -= qty
+        pos.notional = pos.size * pos.entry
+        pos.margin -= margin_part
+        pos.gross_realized += gross
+        pos.fee += fee
+        pos.partial_done = True
+        self.cash += margin_part + gross - fee
+        self.last_prices[pos.symbol] = exit_price
+        self._record_equity()
+        log.info("PARTIAL %s %s qty=%.6f @ %.6g gross=%+.4f (%s)",
+                 pos.id, pos.symbol, qty, exit_price, gross, reason)
+
     def close_position(self, pos: Position, exit_price: float, reason: str, fee_extra: float = 0.0):
-        if pos.side == "long":
-            pnl = (exit_price - pos.entry) * pos.size
-        else:
-            pnl = (pos.entry - exit_price) * pos.size
-        exit_fee = pos.notional * self.fee_rate + fee_extra
+        if pos.status != "open":
+            return
+        gross = ((exit_price - pos.entry) if pos.side == "long"
+                 else (pos.entry - exit_price)) * pos.size
+        exit_fee = pos.size * exit_price * self.fee_rate + fee_extra
+        pos.gross_realized += gross
         pos.fee += exit_fee
-        pos.pnl = pnl - pos.fee
+        pos.pnl = pos.gross_realized - pos.fee
         pos.exit_price = exit_price
         pos.exit_reason = reason
         pos.closed_at = time.time()
         pos.status = "closed"
-        self.cash += pos.margin + pnl - exit_fee
+        self.cash += pos.margin + gross - exit_fee
         self.positions = [p for p in self.positions if p.id != pos.id]
         self.closed_trades.append(pos)
         self._record_equity()

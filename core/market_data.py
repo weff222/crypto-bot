@@ -25,6 +25,11 @@ def normalize_candle(raw) -> Dict:
     }
 
 
+def closed_candles(candles) -> list:
+    """Zwraca tylko zamknięte świece (bez bieżącej, wciąż tworzonej)."""
+    return list(candles[:-1]) if candles and len(candles) > 1 else []
+
+
 class MarketData:
     def __init__(self, exchange: ExchangeClient, symbol: str, timeframe: str, limit: int = 100,
                  data_exchange: Optional[ExchangeClient] = None):

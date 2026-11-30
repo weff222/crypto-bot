@@ -26,6 +26,7 @@ SKIP_GEMINI = ("gemma", "nano-banana", "banana", "omni", "lyria", "hydrogen",
 class AIOverlay:
     def __init__(self, cfg):
         self.cfg = cfg.llm
+        self.bot_cfg = cfg
         self.provider = None
         self.model = None
         self._detected = False
@@ -341,19 +342,28 @@ class AIOverlay:
         risk_dist = abs(signal.entry - signal.stop_loss)
         reward_dist = abs(signal.take_profit - signal.entry)
         rr = (reward_dist / risk_dist) if risk_dist > 0 else 0.0
+        fee = float(getattr(self.bot_cfg, "taker_fee", 0.00055))
+        slip = float(getattr(self.bot_cfg, "slippage_bps", 2.0))
+        spread = float(mi.get("spread_bps", 2.0) or 2.0)
+        cost_pct = (2 * fee + 2 * slip / 10000 + spread / 10000) * 100
+        cost_px = signal.entry * cost_pct / 100
+        net_rr = ((reward_dist - cost_px) / (risk_dist + cost_px)
+                  if risk_dist > 0 else 0.0)
         prompt = (
             f"SYGNAŁ: {symbol} {signal.side.upper()}\n"
             f"entry={price:.6g} sl={signal.stop_loss:.6g} tp={signal.take_profit:.6g} "
-            f"R:R={rr:.2f} confidence={signal.confidence:.2f}\n"
+            f"R:R brutto={rr:.2f} netto={net_rr:.2f} confidence={signal.confidence:.2f}\n"
+            f"koszt round-trip ≈ {cost_pct:.2f}% (taker+spread+poślizg)\n"
             f"powód_reguł: {signal.reason}\n"
             f"rynek: trend_1h={mi.get('trend', '?')} rsi={mi.get('rsi', 0):.1f} "
             f"atr%={mi.get('atr_pct', 0)*100:.2f} vol={mi.get('vol_ratio', 0):.1f}x "
             f"spread={mi.get('spread_bps', 0):.1f}bps zmiana_1h={mi.get('chg1h', 0):+.2f}%\n"
             f"portfel: {context}\n\n"
             "Zadanie: oceń, czy TEN sygnał warto wykonać TERAZ.\n"
-            "Zasady: domyślnie TAKE. SKIP tylko przy wyraźnym zagrożeniu "
-            "(np. trend 1h przeciwny, ekstremalna zmienność, spread > 15bps, brak płynności, "
-            "już duża ekspozycja w tę stronę). ADJUST gdy warto zmniejszyć lub zwiększyć rozmiar.\n"
+            "Zasady: TAKE tylko gdy nie ma przeciwwskazań i edge po kosztach jest dodatni. "
+            "SKIP przy wyraźnym zagrożeniu (trend 1h przeciwny, ekstremalna zmienność, "
+            "spread > 15bps, brak płynności, już duża ekspozycja w tę stronę, netto < 1.2R). "
+            "ADJUST gdy warto zmniejszyć lub zwiększyć rozmiar. Przy niepewności wybierz SKIP.\n"
             'Zwróć TYLKO JSON: {"action":"take"|"skip"|"adjust","size_mult":0.0-2.0,'
             '"reason":"max 120 znaków po polsku"}'
         )
@@ -372,6 +382,39 @@ class AIOverlay:
         mult = max(0.0, min(2.0, mult))
         reason = str(obj.get("reason", ""))[:160]
         return {"action": action, "size_mult": mult, "reason": reason or "AI bez komentarza"}
+
+    def review_position(self, pos_info, market_info=None):
+        """Ocena otwartej pozycji: hold / close / partial / trail. Zamknięcie zawsze dozwolone."""
+        if not self.enabled or not self.available():
+            return None
+        mi = market_info or {}
+        p = pos_info or {}
+        prompt = (
+            f"OTWARTA POZYCJA: {p.get('symbol')} {str(p.get('side','')).upper()} "
+            f"entry={float(p.get('entry', 0) or 0):.6g} cena={float(p.get('price', 0) or 0):.6g} "
+            f"PnL={float(p.get('pnl', 0) or 0):+.2f} USDT R={float(p.get('r', 0) or 0):+.2f} "
+            f"MFE={float(p.get('mfe_r', 0) or 0):+.2f}R MAE={float(p.get('mae_r', 0) or 0):+.2f}R "
+            f"czas={float(p.get('held_min', 0) or 0):.0f}min/{float(p.get('max_min', 0) or 0):.0f}min\n"
+            f"rynek: trend_1h={mi.get('trend', '?')} rsi={mi.get('rsi', 0):.1f} "
+            f"atr%={mi.get('atr_pct', 0)*100:.2f} zmiana_1h={mi.get('chg1h', 0):+.2f}% "
+            f"ostatnie8={mi.get('last8', '-')}\n\n"
+            "Zadanie: czy teza pozycji nadal jest ważna? Odpowiedz jednym z: "
+            "hold (trzymaj), trail (przesuń SL bliżej ceny), partial (zamknij część), "
+            "close (zamknij teraz). Zamknięcie jest zawsze dozwolone, ale nie zamykaj "
+            "zdrowej pozycji bez powodu. Nie proponuj zwiększania pozycji.\n"
+            'Zwróć TYLKO JSON: {"action":"hold"|"trail"|"partial"|"close",'
+            '"reason":"max 120 znaków po polsku"}'
+        )
+        system = ("Jesteś risk managerem pilnującym otwartych pozycji. "
+                  "Masz chronić zysk i ciąć złamane tezy. Odpowiadasz tylko JSON.")
+        obj = self.chat_json(prompt, system=system, max_tokens=220)
+        if not isinstance(obj, dict):
+            return None
+        action = str(obj.get("action", "hold")).lower()
+        if action not in ("hold", "trail", "partial", "close"):
+            action = "hold"
+        return {"action": action, "reason": str(obj.get("reason", ""))[:160]}
+
 
     # ---------- pamięć rund (werdykt i kompaktacja) ----------
     def summarize_round(self, stats, memory_context=""):

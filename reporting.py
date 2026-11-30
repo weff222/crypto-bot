@@ -1,5 +1,8 @@
 """
 Raporty i metryki: winrate, profit factor, max drawdown, avg R, Sharpe.
+
+Dodatkowo: suma opłat, expectancy na trade oraz ile z wypracowanego MFE
+pozycje oddały (mfe_giveback_pct) — to pokazuje "chciwość" wyjść.
 """
 import math
 import logging
@@ -8,10 +11,19 @@ from typing import List, Dict
 log = logging.getLogger("reporting")
 
 
+def _trade_r(t: Dict) -> float:
+    """R trade'a: pnl / ryzyko początkowe (initial_risk * size)."""
+    risk = abs(float(t.get("initial_risk") or 0.0)) * abs(float(t.get("size") or 0.0))
+    if risk <= 0:
+        return 0.0
+    return float(t.get("pnl") or 0.0) / risk
+
+
 def compute_metrics(trades: List[Dict]) -> Dict:
     if not trades:
-        return {"trades": 0}
-    pnls = [t["pnl"] for t in trades]
+        return {"trades": 0, "fees": 0.0, "expectancy": 0.0, "avg_r": 0.0,
+                "mfe_giveback_pct": 0.0}
+    pnls = [float(t.get("pnl") or 0.0) for t in trades]
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p <= 0]
     total = sum(pnls)
@@ -32,8 +44,17 @@ def compute_metrics(trades: List[Dict]) -> Dict:
             max_dd = dd
     avg_win = (sum(wins) / len(wins)) if wins else 0
     avg_loss = (sum(losses) / len(losses)) if losses else 0
-    # avg R: średni pnl / średni risk (uproszczenie: pnl / abs(avg_loss))
-    avg_r = (total / abs(avg_loss)) if avg_loss != 0 else 0
+    rs = [_trade_r(t) for t in trades]
+    avg_r = sum(rs) / len(rs) if any(abs(r) > 0 for r in rs) else 0.0
+    fees = sum(float(t.get("fee") or 0.0) for t in trades)
+    # ile oddaliśmy z MFE: dla trade'ów, które były na plusie
+    givebacks = []
+    for t in trades:
+        mfe = float(t.get("mfe_r") or 0.0)
+        if mfe >= 0.8:
+            r = _trade_r(t)
+            givebacks.append(max(0.0, (mfe - r) / mfe))
+    mfe_giveback_pct = (sum(givebacks) / len(givebacks) * 100.0) if givebacks else 0.0
     # sharpe (uproszczony, bez rf)
     mean = total / len(pnls)
     var = sum((p - mean) ** 2 for p in pnls) / len(pnls)
@@ -51,6 +72,9 @@ def compute_metrics(trades: List[Dict]) -> Dict:
         "avg_win": round(avg_win, 4),
         "avg_loss": round(avg_loss, 4),
         "avg_r": round(avg_r, 3),
+        "expectancy": round(total / len(pnls), 4),
+        "fees": round(fees, 4),
+        "mfe_giveback_pct": round(mfe_giveback_pct, 1),
         "max_drawdown": round(max_dd, 4),
         "sharpe": round(sharpe, 3),
     }

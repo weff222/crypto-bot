@@ -42,9 +42,18 @@ class RiskConfig:
     max_open_positions: int = 8            # kilka pozycji jednocześnie, ale z kontrolą marginesu
     allow_short: bool = True               # long + short; False = tylko long
     max_drawdown: float = 0.12             # 12% od szczytu -> kill switch
-    cooldown_after_loss_sec: int = 60      # pauza po stracie
+    cooldown_after_loss_sec: int = 60      # pauza po stracie (globalna)
     max_trades_per_day: int = 500
-    min_rr: float = 1.5                    # minimalne reward/risk
+    min_rr: float = 1.5                    # minimalne reward/risk brutto
+    min_net_rr: float = 1.5                # minimalne R:R po opłatach i poślizgu
+    min_edge_cost_mult: float = 3.0        # TP musi pokryć min. 3x koszt round-trip
+    symbol_cooldown_sec: int = 900         # pauza na monetę po 1. stracie
+    symbol_cooldown_2loss_sec: int = 3600  # pauza na monetę po 2 stratach z rzędu
+    breakeven_r: float = 1.0               # po tylu R przesuń SL na koszty
+    partial_tp_r: float = 1.2              # po tylu R zamknij część pozycji
+    partial_pct: float = 0.5               # jaka część pozycji przy partial TP
+    trail_start_r: float = 1.2             # od tylu R prowadź trailing
+    giveback_of_mfe: float = 0.5           # oddanie tylu % MFE -> zamknij
     # "risk" (0.5% ryzyka) | "pct" (X% kapitału) | "full" (95% equity)
     position_sizing: str = "risk"
     position_size_pct: float = 0.20
@@ -78,7 +87,8 @@ class StrategyConfig:
     sl_atr_mult: float = 1.0
     trail_activate_atr: float = 1.5
     trail_dist_atr: float = 1.0
-    max_hold_bars: int = 64
+    max_hold_bars: int = 10                 # 10 świec 15m = 2.5h; strata nie jest przedłużana
+    entry_slippage_atr: float = 0.5         # max odjazd ceny od sygnału, w ATR
 
 
 @dataclass
@@ -120,12 +130,15 @@ class BotConfig:
     log_level: str = "INFO"
     log_dir: str = "logs"
     report_interval_sec: int = 180
-    ai_scan_interval_sec: int = 20         # AI sam skanuje rynek, gdy brak sygnałów (agresywnie)
-    plan_trades_per_hour: int = 4          # ile trade'ów bot ma spróbować wykonać na godzinę (plan)
+    ai_scan_interval_sec: int = 20         # AI sam skanuje rynek, gdy brak sygnałów
+    plan_trades_per_hour: int = 4          # SUFIT: maks. trade'ów na godzinę (nie cel)
     ai_review_signals: bool = True          # AI ocenia sygnały z reguł
     use_ai_memory: bool = True              # werdykt po rundzie + nauka na kolejną
     demo_mode: bool = False                # tryb demo: 5m, luźniejsze progi, więcej trade'ów (mniej dokładne)
     max_new_positions_per_cycle: int = 3    # pozwól otworzyć kilka pozycji w jednym cyklu
+    taker_fee: float = 0.00055              # opłata taker na stronę (0.055%)
+    slippage_bps: float = 2.0               # zakładany poślizg na stronę (0.02%)
+    ai_position_review_sec: int = 90        # co ile AI może ocenić najgorszą otwartą pozycję
     risk: RiskConfig = field(default_factory=RiskConfig)
     strategy: StrategyConfig = field(default_factory=StrategyConfig)
     exchange: ExchangeConfig = field(default_factory=ExchangeConfig)

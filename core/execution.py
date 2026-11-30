@@ -1,12 +1,16 @@
 """
 Egzekucja: otwieranie/zamykanie pozycji, trailing stop, TP/SL, time-exit.
 Paper: symulacja fillu. Testnet/live: zlecenia market + reduceOnly.
+
+Zarządzanie otwartą pozycją odbywa się przez PositionManager (breakeven,
+partial TP, cut, time-exit). Tutaj tylko wykonujemy jego decyzje.
 """
 import logging
 import time
-from typing import Optional, Dict, Set
+from typing import Optional, Dict, Set, List
 
 from core.portfolio import Portfolio, Position
+from core.position_manager import PositionManager, Action
 from strategies.base import Signal
 
 log = logging.getLogger("execution")
@@ -20,6 +24,7 @@ class Executor:
         self.risk = risk
         self.paper = paper if paper is not None else (cfg.mode == "paper")
         self.mode = cfg.mode
+        self.pm = PositionManager(cfg)
 
     # ---------- otwieranie ----------
     async def open_position(self, signal: Signal, size_base: float, symbol: str,
@@ -46,6 +51,7 @@ class Executor:
             max_hold_bars=max_hold_bars or self.cfg.strategy.max_hold_bars,
             atr=atr,
             initial_stop=signal.stop_loss,
+            initial_risk=abs(signal.entry - signal.stop_loss),
             peak_price=signal.entry,
             strategy=strategy,
             confidence=signal.confidence,
@@ -72,6 +78,7 @@ class Executor:
             pos.stop_loss = signal.stop_loss + delta
             pos.take_profit = signal.take_profit + delta
             pos.initial_stop = pos.stop_loss
+            pos.initial_risk = abs(pos.entry - pos.stop_loss)
             pos.peak_price = fill_price
             pos.notional = size_base * fill_price
             self.portfolio.open_position(pos)
@@ -97,84 +104,99 @@ class Executor:
             log.warning("exit orders failed (polling fallback): %s", e)
 
     # ---------- zarządzanie ----------
-    def _update_trailing(self, pos: Position, high: float, low: float, atr: float):
-        """Ratchet trailing stop po osiągnięciu progu aktywacji."""
-        cfg = self.cfg.strategy
-        if atr is None or atr <= 0:
-            atr = pos.atr or abs(pos.entry - pos.initial_stop) or 1e-9
-        pos.atr = atr
-        if pos.side == "long":
-            if high >= pos.entry + cfg.trail_activate_atr * atr or pos.trail_active:
-                pos.trail_active = True
-                pos.peak_price = max(pos.peak_price or pos.entry, high)
-                new_sl = pos.peak_price - cfg.trail_dist_atr * atr
-                if new_sl > pos.stop_loss:
-                    pos.stop_loss = new_sl
-        else:
-            if low <= pos.entry - cfg.trail_activate_atr * atr or pos.trail_active:
-                pos.trail_active = True
-                pos.peak_price = min(pos.peak_price or pos.entry, low)
-                new_sl = pos.peak_price + cfg.trail_dist_atr * atr
-                if new_sl < pos.stop_loss or pos.stop_loss <= 0:
-                    pos.stop_loss = new_sl
-
-    def _check_exit(self, pos: Position, high: float, low: float, close: float):
-        """Zwraca (exit_price, reason) albo (None, None)."""
-        if pos.side == "long":
-            if low <= pos.stop_loss:
-                return min(pos.stop_loss, close), ("trailing" if pos.trail_active else "stop_loss")
-            if high >= pos.take_profit:
-                return pos.take_profit, "take_profit"
-        else:
-            if high >= pos.stop_loss:
-                return max(pos.stop_loss, close), ("trailing" if pos.trail_active else "stop_loss")
-            if low <= pos.take_profit:
-                return pos.take_profit, "take_profit"
-        if pos.bars_held >= pos.max_hold_bars:
-            return close, "time_exit"
-        return None, None
+    def _position_range(self, pos: Position, price: float, candles) -> tuple:
+        """Knoty bieżącej świecy tylko wtedy, gdy pozycja była otwarta przed jej startem."""
+        if not candles:
+            return price, price
+        last = candles[-1]
+        try:
+            candle_start = float(last["timestamp"]) / 1000.0
+        except Exception:
+            return price, price
+        if pos.opened_at >= candle_start:
+            return price, price
+        hi = max(float(last.get("high") or price), price)
+        lo = min(float(last.get("low") or price), price)
+        return hi, lo
 
     async def manage_all(self, prices: Dict[str, float], new_candle_symbols: Set[str],
-                         atrs: Optional[Dict[str, float]] = None):
-        """Wywoływane raz na cykl. bars_held rośnie tylko przy nowej świecy."""
+                         atrs: Optional[Dict[str, float]] = None,
+                         ind_cache: Optional[Dict[str, dict]] = None,
+                         candles_map: Optional[Dict[str, list]] = None):
+        """Wywoływane raz na cykl. bars_held rośnie tylko przy nowej zamkniętej świecy."""
         atrs = atrs or {}
+        ind_cache = ind_cache or {}
+        candles_map = candles_map or {}
         for pos in list(self.portfolio.positions):
             price = prices.get(pos.symbol)
             if price is None or price <= 0:
                 continue
-            atr = atrs.get(pos.symbol, pos.atr)
-            hold_sec = getattr(pos, "max_hold_sec", 0) or 0
-            if hold_sec and (time.time() - pos.opened_at) >= hold_sec:
-                if pos.side == "long":
-                    pct_now = (price - pos.entry) / pos.entry * 100 if pos.entry else 0.0
-                else:
-                    pct_now = (pos.entry - price) / pos.entry * 100 if pos.entry else 0.0
-                extends = getattr(pos, "hold_extends", 0)
-                # zysk powyżej opłat — zamknij; strata — daj jeszcze chwilę, max 3 razy
-                if pct_now >= 0.08 or extends >= 3:
-                    await self._close(pos, price, "time_exit")
-                    continue
-                pos.hold_extends = extends + 1
-                pos.max_hold_sec = hold_sec + 45
             if pos.symbol in new_candle_symbols:
                 pos.bars_held += 1
-            # do trailingu używamy ceny; high/low = price (live, brak OHLC w tym momencie)
-            self._update_trailing(pos, price, price, atr)
-            exit_price, reason = self._check_exit(pos, price, price, price)
-            if exit_price is not None:
-                await self._close(pos, exit_price, reason)
+            atr = atrs.get(pos.symbol) or pos.atr
+            hi, lo = self._position_range(pos, price, candles_map.get(pos.symbol))
+            actions = self.pm.review(
+                pos, price, atr=atr,
+                ind=ind_cache.get(pos.symbol),
+                closed_candles=(candles_map.get(pos.symbol) or [])[:-1],
+                high=hi, low=lo,
+            )
+            await self._apply_actions(pos, actions, price)
 
-    async def manage_positions(self, price: float, bar_index: int, atr: Optional[float] = None,
-                               high: Optional[float] = None, low: Optional[float] = None):
-        """Wariant dla backtestu (jedna świeca, jedna cena/symbol)."""
-        hi = high if high is not None else price
-        lo = low if low is not None else price
-        for pos in list(self.portfolio.positions):
-            pos.bars_held += 1
-            self._update_trailing(pos, hi, lo, atr if atr else pos.atr)
-            exit_price, reason = self._check_exit(pos, hi, lo, price)
-            if exit_price is not None:
-                await self._close(pos, exit_price, reason)
+    async def _apply_actions(self, pos: Position, actions: List[Action], price: float):
+        for a in actions:
+            if a.kind == "sl":
+                if pos.status == "open" and a.new_sl > 0:
+                    pos.stop_loss = a.new_sl
+                    log.info("SL %s %s -> %.6g (%s)", pos.id, pos.symbol, a.new_sl, a.reason)
+                continue
+            if a.kind == "partial":
+                await self.partial_close(pos, a.qty, a.price or price, a.reason)
+                continue
+            if a.kind == "close":
+                await self._close(pos, a.price or price, a.reason)
+                return
+
+    async def partial_close(self, pos: Position, qty_frac: float, price: float, reason: str):
+        if pos.status != "open" or qty_frac <= 0:
+            return
+        qty = pos.size * min(1.0, qty_frac)
+        if qty <= 0:
+            return
+        if self.mode != "paper":
+            side = "sell" if pos.side == "long" else "buy"
+            try:
+                await self.exchange.create_order(pos.symbol, side, "market", qty,
+                                                 params={"reduceOnly": True})
+            except Exception as e:
+                log.error("partial close failed %s: %s", pos.id, e)
+                return
+        self.portfolio.partial_close(pos, price, qty, reason)
+        if self.risk is not None:
+            self.risk.note_partial(pos.symbol)
+
+    async def apply_ai_action(self, pos: Position, action: str, price: float,
+                              atr: float, reason: str = ""):
+        """Decyzja AI dla otwartej pozycji. Nie zwiększa pozycji i nie oddala SL."""
+        action = (action or "").lower()
+        if action == "close":
+            await self._close(pos, price, "ai_close")
+        elif action == "partial":
+            await self.partial_close(pos, 0.5, price, "ai_partial")
+        elif action == "trail" and atr > 0:
+            cost = self.pm._breakeven_sl(pos)
+            if pos.side == "long":
+                new_sl = max(pos.stop_loss, price - 0.8 * atr, cost)
+                if new_sl > pos.stop_loss:
+                    pos.stop_loss = new_sl
+                    pos.trail_active = True
+            else:
+                new_sl = min(pos.stop_loss, price + 0.8 * atr, cost)
+                if new_sl < pos.stop_loss:
+                    pos.stop_loss = new_sl
+                    pos.trail_active = True
+        if reason:
+            pos.ai_reason = (pos.ai_reason + " | AI: " + reason)[-400:]
 
     async def _close(self, pos: Position, price: float, reason: str):
         if pos.status != "open":
@@ -187,8 +209,29 @@ class Executor:
             except Exception as e:
                 log.error("close order failed %s: %s", pos.id, e)
                 return
+            # posprzątaj drugie zlecenie reduceOnly (SL/TP)
+            try:
+                orders = await self.exchange.fetch_open_orders(pos.symbol)
+                for o in orders or []:
+                    await self.exchange.cancel_order(o.get("id"), pos.symbol)
+            except Exception as e:
+                log.debug("cancel exit orders %s: %s", pos.symbol, e)
         self.portfolio.close_position(pos, price, reason)
         if self.risk is not None:
-            self.risk.record_trade_result(pos.pnl)
-        log.info("CLOSE %s %s %s @ %.6g pnl=%+.4f (%s)",
-                 pos.id, pos.side, pos.symbol, price, pos.pnl, reason)
+            self.risk.record_trade_result(pos.pnl, pos.symbol)
+        log.info("CLOSE %s %s %s @ %.6g pnl=%+.4f R=%+.2f (%s)",
+                 pos.id, pos.side, pos.symbol, price, pos.pnl, pos.r_now(price), reason)
+
+    # ---------- backtest ----------
+    async def manage_positions(self, price: float, bar_index: int, atr: Optional[float] = None,
+                               high: Optional[float] = None, low: Optional[float] = None,
+                               ind: Optional[dict] = None, candles=None):
+        """Wariant dla backtestu: jedna świeca, jedna cena/symbol, te same reguły co live."""
+        for pos in list(self.portfolio.positions):
+            pos.bars_held += 1
+            actions = self.pm.review(
+                pos, price, atr=atr or pos.atr, ind=ind,
+                closed_candles=(candles or [])[:-1],
+                high=high, low=low,
+            )
+            await self._apply_actions(pos, actions, price)

@@ -27,7 +27,7 @@ from config import (CONFIG, CURATED_SYMBOLS, CURATED_CRYPTO, CURATED_MEMES,
 from main import run_bot
 from core.ai_memory import AIMemory, DETAIL_LIMIT
 
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 SETTINGS_VERSION = 4  # zakładka zaawansowana + pamięć AI + parametry ryzyka
 SETTINGS_DIR = os.path.join(os.path.expanduser("~"), ".config", "kryptobot")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -210,7 +210,7 @@ class TradingApp:
         live.pack(fill=tk.X, pady=4)
         specs = [
             ("equity", "Kapitał"), ("pnl", "Zysk"), ("growth", "Wzrost"),
-            ("open", "Otwarte"), ("plan", "Plan"), ("trades", "Tradesy"),
+            ("open", "Otwarte"), ("plan", "Limit/h"), ("trades", "Tradesy"),
             ("winrate", "Winrate"), ("ai", "AI"),
         ]
         self.vars = {}
@@ -365,8 +365,9 @@ class TradingApp:
         self._field(s, 1, "Czas działania (s):", ttk.Entry(s, textvariable=self.runtime_var, width=13),
                     "0 = bez limitu (STOP kończy rundę)")
         self._field(s, 2, "Maks. czas pozycji (min):", ttk.Entry(s, textvariable=self.max_hold_var, width=13),
-                    "0 = wybiera AI w granicach rundy")
-        self._field(s, 3, "Trade'y na godzinę:", ttk.Entry(s, textvariable=self.plan_var, width=13))
+                    "0 = 2.5h (10 świec 15m); strata nie jest przedłużana")
+        self._field(s, 3, "Trade'y na godzinę (sufit):", ttk.Entry(s, textvariable=self.plan_var, width=13),
+                    "limit, nie cel — brak okazji = brak trade'a")
         self._field(s, 4, "Skan AI co (s):", ttk.Entry(s, textvariable=self.scan_var, width=13))
         self._field(s, 5, "Max nowych na cykl:", ttk.Entry(s, textvariable=self.max_new_var, width=13))
         self._field(s, 6, "Max otwartych pozycji:", ttk.Entry(s, textvariable=self.max_open_var, width=13))
@@ -507,7 +508,7 @@ class TradingApp:
             f"TRADESY: {st.get('trades', 0)} | WINRATE: {float(st.get('winrate') or 0):.1f}%",
             f"WYNIK: {float(st.get('pnl') or 0):+.2f} USDT "
             f"({float(st.get('pnl_pct') or 0):+.2f}%) | TRYBM: {st.get('mode', '-')} "
-            f"| PLAN: {st.get('plan', '-')}",
+            f"| LIMIT: {st.get('plan', '-')}",
             "", e.get("text", ""), "",
             "WNIOSKI:",
         ]
@@ -725,8 +726,8 @@ class TradingApp:
                 self.status_var.set("Działa — szuka okazji")
                 self.dot.config(fg="#2e9d4f")
                 self.hint_var.set(
-                    f"Plan: {pd}/{pt} | zostało {prm:.0f} min. "
-                    "Bot otwiera kilka pozycji, jeśli znajdzie przemyślane okazje. "
+                    f"Limit: {pd}/{pt} (sufit) | zostało {prm:.0f} min. "
+                    "Bot otwiera pozycję tylko przy realnej okazji po kosztach. "
                     "Szczegóły w logu.")
         elif not self.busy:
             self.status_var.set("Gotowy do startu")
@@ -834,8 +835,10 @@ class TradingApp:
         cfg.risk.runtime_sec = max(0, runtime)
         cfg.risk.max_hold_min = max(0, min(240, max_hold))
         tf_min = TF_MIN.get(tf, 15)
+        # 0 = domyślny limit 2.5h (10 świec 15m), a nie 16h. Strata nie może
+        # "siedzieć" w pozycji, licząc na odbicie.
         cfg.strategy.max_hold_bars = (max(1, int(max_hold / tf_min))
-                                      if max_hold > 0 else 64)
+                                      if max_hold > 0 else 10)
         cfg.plan_trades_per_hour = max(1, min(60, plan_per_hour))
         cfg.ai_scan_interval_sec = max(5, min(300, ai_scan))
         cfg.max_new_positions_per_cycle = max(1, min(8, max_new))
@@ -916,7 +919,8 @@ class TradingApp:
                 st = ai.status()
                 self.root.after(0, lambda: self._ai_detected(st))
             except Exception as e:
-                self.root.after(0, lambda: self._ai_detected(f"błąd: {e}"))
+                err = str(e)
+                self.root.after(0, lambda: self._ai_detected(f"błąd: {err}"))
         threading.Thread(target=work, daemon=True).start()
 
     def _ai_detected(self, status):

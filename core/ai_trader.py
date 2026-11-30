@@ -1,33 +1,33 @@
 """
 "Mózg" bota: LLM sam skanuje rynek i proponuje transakcje, gdy reguły milczą.
 
-Nowy prompt (v1.3) wymaga od modelu przemyślanej analizy:
-1) historia monety (także dane z fazy warmup),
-2) sytuacja na świecie (sentymant, kapitalizacja, akcje, nagłówki),
-3) co prawdopodobnie wpłynęło na ostatnie spadki,
-4) czy ruch do TP jest realny w czasie, który bot ma dostępny.
+Prompt wymaga analizy historii monety, sytuacji na świecie, przyczyny spadków
+oraz realności TP w dostępnym czasie. AI podaje też własne sl_pct/tp_pct —
+kod nie nadpisuje ich sztywnym 4xATR, tylko waliduje koszt i realność ruchu.
 
 Wynik jest zawsze walidowany przez RiskManager — AI nie ma ostatniego słowa.
 """
 import logging
+import math
 import time
 
 log = logging.getLogger("ai_trader")
 
 SYSTEM_PROMPT = (
     "Jesteś doświadczonym traderem quant na rynku krypto futures (USDT perp) w trybie paper/testnet. "
-    "Twoim celem jest dodatnia expectancy przy ścisłej kontroli ryzyka. "
-    "NIE losuj symboli. Najpierw analizujesz historię każdego kandydata, sytuację na świecie "
+    "Twoim celem jest dodatnia expectancy po opłatach, nie liczba transakcji. "
+    "NIE losuj symboli i NIE proponuj trade'a tylko dlatego, że plan jest w tyle. "
+    "Najpierw analizujesz historię każdego kandydata, sytuację na świecie "
     "i to, czy cel zysku jest osiągalny w dostępnym czasie. "
     "Jeśli nie masz danych o przyczynie spadku, napisz wprost 'brak danych' — nie zmyślaj newsów. "
-    "Zawsze zacznij od lektury pamięci poprzednich rund i zastosuj jej wnioski — "
-    "to ma realnie podnosić winrate, nie być tylko opisem. "
+    "Zawsze zacznij od lektury pamięci poprzednich rund i zastosuj jej wnioski. "
     "Odpowiadasz wyłącznie poprawnym JSON, bez markdownu."
 )
 
 SCHEMA = (
     '{"trades":[{"symbol":"BTC/USDT:USDT","side":"long"|"short",'
-    '"size_pct":2-12,"hold_min":10-180,"confidence":0.0-1.0,'
+    '"size_pct":2-12,"hold_min":10-180,"sl_pct":0.3-2.0,"tp_pct":0.6-6.0,'
+    '"confidence":0.0-1.0,'
     '"history_check":"max 90 zn.","world_check":"max 90 zn.",'
     '"drop_cause":"max 90 zn.","profitability":"max 90 zn.",'
     '"reason":"max 120 zn."}],'
@@ -104,43 +104,47 @@ class AITrader:
             f"dzienny_pnl={risk_info.get('day_pnl', 0):+.2f}, "
             f"trades_dzis={risk_info.get('trades_today', 0)}, "
             f"dopuszczalne strony={direction}, dźwignia={lev}x\n"
-            f"PLAN: cel {risk_info.get('plan_target', 4)} trade'ów, zrobiono {risk_info.get('plan_done', 0)}, "
-            f"zostało {risk_info.get('remaining_min', 60):.0f} min, "
-            f"{'W TYLE - musisz działać!' if risk_info.get('behind') else 'na czasie'}\n"
+            f"LIMIT: maks. {risk_info.get('plan_target', 4)} trade'ów/godz., "
+            f"zrobiono {risk_info.get('plan_done', 0)}, zostało {risk_info.get('remaining_min', 60):.0f} min. "
+            "Limit to sufit — brak okazji = brak trade'a.\n"
+            f"KOSZTY: taker {float(risk_info.get('taker_fee', 0.00055))*100:.3f}%/strona, "
+            f"poślizg {float(risk_info.get('slippage_bps', 2.0)):.1f}bps, "
+            f"round-trip ≈ {float(risk_info.get('cost_pct', 0.15)):.2f}%. "
+            f"Wymagane R:R netto >= {float(risk_info.get('min_net_rr', 1.5)):.2f}.\n"
             f"Otwarte pozycje: {pos}\n"
             f"SYTUACJA NA ŚWIECIE: {world_text or 'brak danych zewnętrznych — nie zmyślaj newsów.'}\n"
-            f"HISTORIA I TECHNIKALIA (dane z okna analizy/warmup oraz świece):\n" + "\n".join(lines)
+            f"HISTORIA I TECHNIKALIA (zamknięte świece + dane z warmup):\n" + "\n".join(lines)
         )
 
     def decide(self, snapshots, positions, risk_info, force=False):
-        """Zwraca {'trades': [...], 'comment': str} albo None."""
+        """Zwraca {'trades': [...], 'comment': str} albo None.
+
+        force jest ignorowane celowo: plan nie może zmuszać do trade'a.
+        """
         if not self.available():
             return None
 
         allow_short = bool(risk_info.get("allow_short", True))
         remaining_min = float(risk_info.get("remaining_min", 60) or 60)
-        # AI wybiera długość pozycji, ale nigdy poza czas ustawiony przez użytkownika.
-        max_hold = max(10.0, min(240.0, remaining_min * 0.9))
         hard_cap = float(risk_info.get("max_hold_min", 0) or 0)
         if hard_cap > 0:
-            max_hold = min(max_hold, hard_cap)
+            max_hold = max(10.0, min(240.0, hard_cap))
+        elif risk_info.get("runtime_sec"):
+            # runda ma koniec: pozycja musi zdążyć przed STOP
+            max_hold = max(10.0, min(240.0, remaining_min * 0.9))
+        else:
+            max_hold = 240.0
         ctx = self.build_context(
             snapshots, positions, risk_info, world=risk_info.get("world"))
 
         must = ""
-        if force:
-            must = (
-                "\nWAŻNE: plan jest w tyle. Wybierz NAJLEPSZĄ dostępną okazję i zaproponuj "
-                "przynajmniej 1 trade z niższą pewnością. Nie zmieniaj zasad analizy — "
-                "nadal podaj historię, świat i realność zysku.\n"
-            )
         if not allow_short:
             must += "\nTylko LONG. Nigdy nie zwracaj side='short'.\n"
 
         prompt = (
-            f"Masz {remaining_min:.0f} minut i cel {risk_info.get('plan_target', 4)} trade'ów "
-            f"(zrobiono {risk_info.get('plan_done', 0)}). "
-            "Przeanalizuj dane i zaproponuj 1-3 najprzemyślniejsze transakcje TERAZ.\n\n"
+            f"Masz {remaining_min:.0f} minut i limit {risk_info.get('plan_target', 4)} trade'ów "
+            f"(zrobiono {risk_info.get('plan_done', 0)}). Limit nie jest celem: "
+            "jeśli nie ma okazji po kosztach, zwróć pustą listę.\n\n"
             f"{ctx}\n\n"
             "OBOWIĄZKOWA ANALIZA (zrób ją wewnętrznie, potem zwróć tylko pola w JSON):\n"
             "1. Dla każdego kandydata sprawdź historię: trend, maximum/minimum, aktualne "
@@ -151,9 +155,9 @@ class AITrader:
             "3. Zastanów się, co mogło wywołać ostatnie spadki danej monety "
             "(np. realizacja zysków po wzroście, słabszy sentymant, przecena całego rynku) "
             "i czy ryzyko się zmniejszyło. Nie zmyślaj konkretnych wydarzeń.\n"
-            "4. Sprawdź realność zysku: zakładany TP musi być możliwy do przejścia w "
-            f"hold_min (max {max_hold:.0f} min) przy podanym ATR i zmienności. "
-            "Jeśli wymagany ruch jest nierealny, odrzuć monetę i napisz to w 'skipped'.\n"
+            "4. Dobierz sl_pct i tp_pct (w % ceny) oraz hold_min tak, aby TP był realny "
+            "w tym czasie przy podanym ATR. Po opłatach i poślizgu musi zostać min. "
+            f"{float(risk_info.get('min_net_rr', 1.5)):.1f}R. Jeśli nie — odrzuć monetę.\n"
             "5. Nie powtarzaj otwartych symboli. Nie losuj — wybierz najlepszy stosunek "
             "jakości analizy do ryzyka. Maks. 1 pozycja na bardzo podobną monetę.\n"
             "6. Jeśli pamięć poprzednich rund jest podana, dodaj jej wnioski do oceny: "
@@ -162,8 +166,10 @@ class AITrader:
             "ZASADY:\n"
             "- Long przy trendzie w górę lub odbiciu z wyraźnego dołka; short przy trendzie "
             "w dół lub odrzuceniu oporu. Nie wchodź pod prąd bez powodu.\n"
-            "- size_pct = % equity na pozycję (2-12). hold_min = planowany czas (10-"
-            f"{int(max_hold)}).\n"
+            "- size_pct = skala rozmiaru 2-12 (5 = standardowy rozmiar z ryzyka).\n"
+            "  Kod nigdy nie przekroczy rozmiaru wyliczonego z ryzyka, więc użyj\n"
+            "  wartości <5, jeśli chcesz wejść mniejszą pozycją.\n"
+            "- sl_pct i tp_pct to procent ceny; tp_pct musi być >= 1.5 * sl_pct.\n"
             "- Jeśli żadna moneta nie spełnia kryteriów, zwróć pustą listę i wyjaśnij w 'skipped'.\n"
             f"{must}"
             f"Zwróć TYLKO JSON w formacie: {SCHEMA}"
@@ -176,45 +182,86 @@ class AITrader:
         raw = obj.get("trades", [])
         if not isinstance(raw, list):
             return {"trades": [], "comment": self.last_comment}
-        allowed = {s["symbol"] for s in snapshots}
+        allowed = {s["symbol"]: s for s in snapshots}
         open_syms = {p.get("symbol") for p in positions}
         out = []
         for t in raw[:6]:
-            if not isinstance(t, dict):
-                continue
-            sym = str(t.get("symbol", ""))
-            side = str(t.get("side", "")).lower()
-            if sym not in allowed or sym in open_syms or side not in ("long", "short"):
-                continue
-            if side == "short" and not allow_short:
-                continue
-            detail = " ".join(str(t.get(k, ""))[:90] for k in
-                              ("history_check", "world_check", "drop_cause", "profitability")).strip()
-            reason = str(t.get("reason", "")).strip()
-            if not reason and not detail:
-                # AI podał trade bez uzasadnienia — odrzuć (ma być przemyślany, nie losowy)
-                continue
-            try:
-                size_pct = float(t.get("size_pct", 5))
-            except Exception:
-                size_pct = 5.0
-            try:
-                hold_min = float(t.get("hold_min", 60))
-            except Exception:
-                hold_min = 60.0
-            try:
-                conf = float(t.get("confidence", 0.6))
-            except Exception:
-                conf = 0.6
-            out.append({
-                "symbol": sym,
-                "side": side,
-                "size_pct": max(1.0, min(20.0, size_pct)),
-                "hold_min": max(5.0, min(max_hold, hold_min)),
-                "confidence": max(0.0, min(1.0, conf)),
-                "reason": (reason or detail)[:160],
-                "analysis": detail[:300],
-            })
+            trade = self.normalize_trade(t, allowed, open_syms, risk_info, max_hold)
+            if trade:
+                out.append(trade)
         if not out and obj.get("skipped"):
             self.last_comment = (self.last_comment + " | " + str(obj["skipped"]))[:300]
         return {"trades": out[:3], "comment": self.last_comment}
+
+    def normalize_trade(self, t, allowed, open_syms, risk_info, max_hold):
+        """Waliduje pojedynczy trade AI. Zwraca dict albo None (czysta funkcja, testowalna)."""
+        if not isinstance(t, dict):
+            return None
+        sym = str(t.get("symbol", ""))
+        side = str(t.get("side", "")).lower()
+        if sym not in allowed or sym in open_syms or side not in ("long", "short"):
+            return None
+        if side == "short" and not risk_info.get("allow_short", True):
+            return None
+
+        detail = " ".join(str(t.get(k, ""))[:90] for k in
+                          ("history_check", "world_check", "drop_cause", "profitability")).strip()
+        reason = str(t.get("reason", "")).strip()
+        if not reason and not detail:
+            return None
+
+        snap = allowed[sym]
+        atr_pct = max(0.05, float(snap.get("atr_pct", 0) or 0) * 100.0)
+        cfg_sl = float(self.cfg.strategy.sl_atr_mult)
+        cfg_tp = float(self.cfg.strategy.tp_atr_mult)
+        try:
+            sl_pct = float(t.get("sl_pct"))
+        except Exception:
+            sl_pct = atr_pct * cfg_sl
+        try:
+            tp_pct = float(t.get("tp_pct"))
+        except Exception:
+            tp_pct = sl_pct * (cfg_tp / max(cfg_sl, 1e-9))
+        try:
+            hold_min = float(t.get("hold_min", 60))
+        except Exception:
+            hold_min = 60.0
+        try:
+            conf = float(t.get("confidence", 0.6))
+        except Exception:
+            conf = 0.6
+        try:
+            size_pct = float(t.get("size_pct", 5))
+        except Exception:
+            size_pct = 5.0
+
+        sl_pct = max(0.35, min(2.0, sl_pct))
+        hold_min = max(5.0, min(max_hold, hold_min))
+        tf_min = max(1.0, float(risk_info.get("tf_min", 15) or 15))
+        hold_bars = max(1.0, hold_min / tf_min)
+        # realistyczny ruch w czasie: ATR narasta ~ sqrt(czasu)
+        max_move = atr_pct * math.sqrt(hold_bars) * 1.3
+        tp_pct = max(0.6, min(6.0, tp_pct))
+        if tp_pct > max_move:
+            tp_pct = max_move
+        if tp_pct < sl_pct * 1.5:
+            return None
+
+        cost_pct = float(risk_info.get("cost_pct", 0.15) or 0.15)
+        net_rr = (tp_pct - cost_pct) / (sl_pct + cost_pct)
+        if net_rr < float(risk_info.get("min_net_rr", 1.5)):
+            return None
+        if tp_pct < float(risk_info.get("min_edge_cost_mult", 3.0)) * cost_pct:
+            return None
+
+        return {
+            "symbol": sym,
+            "side": side,
+            "size_pct": max(2.0, min(12.0, size_pct)),
+            "hold_min": hold_min,
+            "sl_pct": sl_pct,
+            "tp_pct": tp_pct,
+            "confidence": max(0.0, min(1.0, conf)),
+            "reason": (reason or detail)[:160],
+            "analysis": detail[:300],
+        }

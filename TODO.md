@@ -1,4 +1,22 @@
-# TODO - Krypto Bot v1.3.1
+# TODO - Krypto Bot v1.3.2
+
+## Zmiany w v1.3.2 (wydanie)
+- **Plan = sufit**: usunięto luzowanie progów po 15/30 min i wymuszanie wejść;
+  brak okazji oznacza brak trade'a. Limit trade'ów/h nadal obowiązuje.
+- **PositionManager** (`core/position_manager.py`, nowy plik): breakeven po +1.0R,
+  partial 50% po +1.2R, trailing od +1.2R, cięcie po oddaniu 50% MFE i po złamaniu
+  tezy (2 świece przeciw + EMA). Czas: 10 świec; tylko zysk przedłuża (maks. 1.5x).
+- **Koszty**: taker 0.055%/strona + poślizg 2 bps; R:R netto ≥ 1.5, TP ≥ 3x koszt
+  round-trip, cooldown per moneta po 1. i 2. stracie.
+- **Sygnały tylko na zamkniętych świecach** (15m i trend 1H); ATR/RSI liczone raz
+  na zamkniętą świecę, bez „przecierania” tworzącej się świecy.
+- **AI ↔ TP/czas**: AI podaje `sl_pct`/`tp_pct`/`hold_min`, kod odrzuca cel
+  nieosiągalny w tym czasie; AI nie zwiększa rozmiaru ponad limit z ryzyka.
+- **PnL z opłatami**: raport pokazuje fees, expectancy, avg R i `mfe_giveback_pct`.
+- Testy: `tests/test_improvements.py` (koszty, brak 2x przy 1x, breakeven/partial,
+  time-exit, przedłużenie zysku, zamknięte świece, spójność AI, opłaty) — przechodzą.
+- Backtest 19 symboli × 1500 świec 15m (50 USDT/symbol): 590 trade'ów, winrate 54.2%,
+  PF 2.09, expectancy +0.068 USDT/trade, max DD 1.31 USDT (2.6% kapitału).
 
 ## Zmiany w v1.3.1 (wydanie)
 - **Nowy interfejs z zakładkami** (`app.py`): „Sterowanie", „Ustawienia zaawansowane",

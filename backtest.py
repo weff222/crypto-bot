@@ -30,7 +30,8 @@ class _Market:
 
 
 async def backtest_symbol(cfg, symbol, candles, htf):
-    portfolio = Portfolio(cfg.initial_capital, leverage=cfg.exchange.leverage)
+    portfolio = Portfolio(cfg.initial_capital, fee_rate=cfg.taker_fee,
+                          leverage=cfg.exchange.leverage)
     risk = RiskManager(cfg, portfolio)
     executor = Executor(cfg, None, portfolio, risk=risk, paper=True)
     strategy = TrendPullback(cfg.strategy)
@@ -51,7 +52,8 @@ async def backtest_symbol(cfg, symbol, candles, htf):
         price = c["close"]
         portfolio.update_price(symbol, price)
         atr = ind["atr"][-1] if ind["atr"] else 0
-        await executor.manage_positions(price, i, atr=atr, high=c["high"], low=c["low"])
+        await executor.manage_positions(price, i, atr=atr, high=c["high"], low=c["low"],
+                                        ind=ind, candles=hist)
         sig = strategy.on_candle(hist, ind, market, htf_hist)
         if sig:
             ok, why, size = risk.validate_signal(sig, price, symbol)
@@ -108,6 +110,8 @@ def main():
     cfg.risk.warmup_sec = 0
     # w backteście czas płynie świecami, nie sekundami - wyłącz limity czasowe
     cfg.risk.cooldown_after_loss_sec = 0
+    cfg.risk.symbol_cooldown_sec = 0
+    cfg.risk.symbol_cooldown_2loss_sec = 0
     cfg.risk.daily_loss_limit = 1.0
     cfg.risk.max_drawdown = 1.0
     cfg.risk.max_trades_per_day = 100000
