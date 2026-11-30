@@ -66,10 +66,10 @@ częściej zamyka małe straty i rzadziej „modli się o odbicie”.
 - Maks. czas pozycji: 2.5h (10 świec 15m); zysk może wydłużyć, strata nie
 
 ## Pobierz (Linux)
-Ostatnia wersja: [v1.3.1](https://github.com/weff222/crypto-bot/releases/tag/v1.3.1)
-([AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.3.1/KryptoBot-x86_64.AppImage),
-[tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.3.1/KryptoBot-linux.tar.gz)).
-Poprzednia wersja: [v1.3.0](https://github.com/weff222/crypto-bot/releases/tag/v1.3.0).
+Ostatnia wersja: [v1.3.2](https://github.com/weff222/crypto-bot/releases/tag/v1.3.2)
+([AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.3.2/KryptoBot-x86_64.AppImage),
+[tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.3.2/KryptoBot-linux.tar.gz)).
+Poprzednia wersja: [v1.3.1](https://github.com/weff222/crypto-bot/releases/tag/v1.3.1).
 
 ## Uruchomienie aplikacji (Linux)
 ```bash
