@@ -1,6 +1,6 @@
-# TODO - Krypto Bot v1.3.2
+# TODO - Krypto Bot v1.4.2
 
-## Zmiany w v1.3.2 (wydanie)
+## Zmiany w v1.4.2 (wydanie)
 - **Plan = sufit**: usunięto luzowanie progów po 15/30 min i wymuszanie wejść;
   brak okazji oznacza brak trade'a. Limit trade'ów/h nadal obowiązuje.
 - **PositionManager** (`core/position_manager.py`, nowy plik): breakeven po +1.0R,
