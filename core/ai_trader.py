@@ -26,7 +26,7 @@ SYSTEM_PROMPT = (
 
 SCHEMA = (
     '{"trades":[{"symbol":"BTC/USDT:USDT","side":"long"|"short",'
-    '"size_pct":2-12,"hold_min":10-180,"sl_pct":0.3-2.0,"tp_pct":0.6-6.0,'
+    '"size_pct":2-12,"hold_min":5-180,"sl_pct":0.3-2.0,"tp_pct":0.6-6.0,'
     '"confidence":0.0-1.0,'
     '"history_check":"max 90 zn.","world_check":"max 90 zn.",'
     '"drop_cause":"max 90 zn.","profitability":"max 90 zn.",'
