@@ -1,6 +1,6 @@
-# TODO - Krypto Bot v1.3.2
+# TODO - Krypto Bot v1.3.3
 
-## Zmiany po v1.3.2 — aktywny AI skalping (lokalny commit)
+## Zmiany po v1.3.3 — aktywny AI skalping (lokalny commit)
 - **AI szuka wielu okazji**: prompt wymaga analizy każdej monety i obu kierunków,
   typu setupu, wartości oczekiwanej netto i niezależności od BTC; zwraca do 6
   propozycji zamiast 3, a skan startuje co 15 s.
@@ -18,7 +18,7 @@
 - Backtest reguł (3 symbole × 800 świec): 68 trade'ów, winrate 42.7%, PF 1.57,
   expectancy +0.38 USDT/trade (suma na pełnym kapitale/symbol).
 
-## Zmiany w v1.3.2 (wydanie)
+## Zmiany w v1.3.3 (wydanie)
 - **Plan = sufit**: usunięto luzowanie progów po 15/30 min i wymuszanie wejść;
   brak okazji oznacza brak trade'a. Limit trade'ów/h nadal obowiązuje.
 - **PositionManager** (`core/position_manager.py`, nowy plik): breakeven po +1.0R,

@@ -1,10 +1,10 @@
-# Krypto Bot v1.3.2 — mniej wymuszania, szybsze cięcie strat (Linux)
+# Krypto Bot v1.3.3 — mniej wymuszania, szybsze cięcie strat (Linux)
 
 Bot do krótkoterminowego tradingu na kryptowalutach przez API Bybit.
 Domyślnie **paper trading** (wirtualny kapitał) — zero ryzyka prawdziwych środków.
 Testnet jest opcjonalny, a tryb LIVE jest zablokowany w kodzie.
 
-## Co nowego w v1.3.2
+## Co nowego w v1.3.3
 - **Plan to sufit, nie cel**: usunięto wymuszanie trade'ów, luzowanie progów po
   15/30 minutach i „dogrywanie” planu przez AI. Brak setupu = brak wejścia.
 - **Zarządzanie pozycją**: breakeven po +1.0R (SL pokrywa koszty), zamknięcie 50%
@@ -66,9 +66,9 @@ częściej zamyka małe straty i rzadziej „modli się o odbicie”.
 - Maks. czas pozycji: 2.5h (10 świec 15m); zysk może wydłużyć, strata nie
 
 ## Pobierz (Linux)
-Ostatnia wersja: [v1.3.2](https://github.com/weff222/crypto-bot/releases/tag/v1.3.2)
-([AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.3.2/KryptoBot-x86_64.AppImage),
-[tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.3.2/KryptoBot-linux.tar.gz)).
+Ostatnia wersja: [v1.3.3](https://github.com/weff222/crypto-bot/releases/tag/v1.3.3)
+([AppImage](https://github.com/weff222/crypto-bot/releases/download/v1.3.3/KryptoBot-x86_64.AppImage),
+[tar.gz](https://github.com/weff222/crypto-bot/releases/download/v1.3.3/KryptoBot-linux.tar.gz)).
 Poprzednia wersja: [v1.3.1](https://github.com/weff222/crypto-bot/releases/tag/v1.3.1).
 
 ## Uruchomienie aplikacji (Linux)
