@@ -1,5 +1,23 @@
 # TODO - Krypto Bot v1.3.2
 
+## Zmiany po v1.3.2 — aktywny AI skalping (lokalny commit)
+- **AI szuka wielu okazji**: prompt wymaga analizy każdej monety i obu kierunków,
+  typu setupu, wartości oczekiwanej netto i niezależności od BTC; zwraca do 6
+  propozycji zamiast 3, a skan startuje co 15 s.
+- **Więcej pozycji**: `max_open_positions` 8 → 10, `max_new_positions_per_cycle`
+  3 → 5, sufit trade'ów/h 4 → 6 (nadal sufit, nie cel).
+- **Zarządzanie pozycjami**: AI ocenia do 3 pozycji na cykl co 60 s (wcześniej
+  jedną najgorszą co 90 s), priorytet: głęboka strata, oddane MFE, blisko czasu,
+  nowa świeca.
+- **Kontrola korelacji/kierunku**: nowe limity `max_directional_exposure_pct=65%`
+  i `max_same_direction_positions=5`; RiskManager odrzuca nadmiarową ekspozycję.
+- **Szybszy start**: kontekst świata pobierany równolegle z danymi rynkowymi,
+  nie blokuje rozpoczęcia analizy.
+- Testy: `tests/test_improvements.py` — dodano ekspozycję kierunkową, limit
+  pozycji w jednym kierunku, wielopozycyjny wynik AI i odrzucanie duplikatów.
+- Backtest reguł (3 symbole × 800 świec): 68 trade'ów, winrate 42.7%, PF 1.57,
+  expectancy +0.38 USDT/trade (suma na pełnym kapitale/symbol).
+
 ## Zmiany w v1.3.2 (wydanie)
 - **Plan = sufit**: usunięto luzowanie progów po 15/30 min i wymuszanie wejść;
   brak okazji oznacza brak trade'a. Limit trade'ów/h nadal obowiązuje.
