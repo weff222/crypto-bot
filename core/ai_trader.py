@@ -142,39 +142,40 @@ class AITrader:
             must += "\nTylko LONG. Nigdy nie zwracaj side='short'.\n"
 
         prompt = (
-            f"Masz {remaining_min:.0f} minut i limit {risk_info.get('plan_target', 4)} trade'ów "
-            f"(zrobiono {risk_info.get('plan_done', 0)}). Limit nie jest celem: "
-            "jeśli nie ma okazji po kosztach, zwróć pustą listę.\n\n"
+            f"Masz {remaining_min:.0f} minut i sufit {risk_info.get('plan_target', 6)} trade'ów/godz. "
+            f"(zrobiono {risk_info.get('plan_done', 0)}). Sufit to limit, nie cel: "
+            "jeśli nie ma okazji po kosztach, zwróć pustą listę. Aktywnie szukaj wielu "
+            "krótkoterminowych setupów LONG i SHORT (skalping), ale tylko z uzasadnieniem.\n\n"
             f"{ctx}\n\n"
-            "OBOWIĄZKOWA ANALIZA (zrób ją wewnętrznie, potem zwróć tylko pola w JSON):\n"
-            "1. Dla każdego kandydata sprawdź historię: trend, maximum/minimum, aktualne "
-            "odchylenie od maximum, odbicie, zmienność ATR, wolumen i czy to jest cofnięcie "
-            "w trendzie, czy odwrócenie. Wykorzystaj także dane z fazy analizy (HIST).\n"
-            "2. Uwzględnij świat: strach/chciwość, zmianę kapitalizacji, dominację BTC, "
-            "spadki/zwyżki akcji i nagłówki. Jeśli brak danych, napisz 'brak danych'.\n"
-            "3. Zastanów się, co mogło wywołać ostatnie spadki danej monety "
-            "(np. realizacja zysków po wzroście, słabszy sentymant, przecena całego rynku) "
-            "i czy ryzyko się zmniejszyło. Nie zmyślaj konkretnych wydarzeń.\n"
-            "4. Dobierz sl_pct i tp_pct (w % ceny) oraz hold_min tak, aby TP był realny "
-            "w tym czasie przy podanym ATR. Po opłatach i poślizgu musi zostać min. "
-            f"{float(risk_info.get('min_net_rr', 1.5)):.1f}R. Jeśli nie — odrzuć monetę.\n"
-            "5. Nie powtarzaj otwartych symboli. Nie losuj — wybierz najlepszy stosunek "
-            "jakości analizy do ryzyka. Maks. 1 pozycja na bardzo podobną monetę.\n"
-            "6. Jeśli pamięć poprzednich rund jest podana, dodaj jej wnioski do oceny: "
-            "kwoty, czasy i werdykty z poprzednich rund mają zmienić wybór monety, "
-            "rozmiaru i czasu trwania. Jeśli sytuacja się powtarza, nie powtarzaj błędu.\n\n"
+            "OBOWIĄZKOWA ANALIZA (wewnętrznie, potem tylko JSON):\n"
+            "1. Dla KAŻDEJ monety i obu kierunków oceń: trend 1h, lokalne szczyty/dołki, "
+            "momentum, RSI, EMA9/21, ATR%, wolumen, spread, odległość od max/min z historii "
+            "(HIST), zmianę 1h/24h (CG). Nie faworyzuj LONG ani SHORT z góry.\n"
+            "2. Rozpoznaj typ setupu: pullback w trendzie, wybicie, odbicie z dołka, "
+            "odrzucenie oporu, kontynuacja momentum, konsolidacja. Odrzuć 'losowe' ruchy.\n"
+            "3. Oceń wartość oczekiwaną: prawdopodobny zysk netto vs strata netto po kosztach "
+            "(taker+spread+slippage). Wylicz netto R:R. Nie wymyślaj prawdopodobieństw — "
+            "jeśli brak podstaw, obniż confidence i odrzuć.\n"
+            "4. Dobierz sl_pct, tp_pct, hold_min tak, by TP był realny w tym czasie "
+            f"(ATR narasta ~sqrt(czasu)). Po kosztach netto >= {float(risk_info.get('min_net_rr', 1.5)):.1f}R "
+            f"i TP >= {float(risk_info.get('min_edge_cost_mult', 3.0)):.0f}x koszt. Inaczej odrzuć.\n"
+            "5. Sprawdź niezależność: czy nowa pozycja nie zależy od tego samego ruchu BTC "
+            "co już otwarte? Nie otwieraj nadmiernie skorelowanych pozycji. Różne monety "
+            "mogą dać kilka równoległych okazji, jeśli są niezależne.\n"
+            "6. Pamięć rund: zastosuj jej wnioski (kwoty, czasy, werdykty) — nie powtarzaj błędów.\n"
+            "7. Ranking: zwróć najlepsze okazje (do 6), każda z własnym uzasadnieniem i "
+            "analysis. Jeśli brak edge'a po kosztach — pusta lista + 'skipped'.\n\n"
             "ZASADY:\n"
-            "- Long przy trendzie w górę lub odbiciu z wyraźnego dołka; short przy trendzie "
-            "w dół lub odrzuceniu oporu. Nie wchodź pod prąd bez powodu.\n"
-            "- size_pct = skala rozmiaru 2-12 (5 = standardowy rozmiar z ryzyka).\n"
-            "  Kod nigdy nie przekroczy rozmiaru wyliczonego z ryzyka, więc użyj\n"
-            "  wartości <5, jeśli chcesz wejść mniejszą pozycją.\n"
-            "- sl_pct i tp_pct to procent ceny; tp_pct musi być >= 1.5 * sl_pct.\n"
-            "- Jeśli żadna moneta nie spełnia kryteriów, zwróć pustą listę i wyjaśnij w 'skipped'.\n"
+            "- size_pct 2-12 (5 = standardowy rozmiar z ryzyka). Kod nie przekroczy ryzyka.\n"
+            "- sl_pct 0.3-2.0, tp_pct 0.6-6.0, tp_pct >= 1.5*sl_pct.\n"
+            "- hold_min 5-180, spójny z tp_pct i ATR.\n"
+            "- Nie powtarzaj otwartych symboli. Maks. 1 na bardzo podobną monetę.\n"
+            "- Nie zamykaj pozycji przy pierwszym minimalnym zysku; oceniaj czy ruch ma "
+            "szansę być kontynuowany.\n"
             f"{must}"
             f"Zwróć TYLKO JSON w formacie: {SCHEMA}"
         )
-        obj = self.overlay.chat_json(prompt, system=SYSTEM_PROMPT, max_tokens=1400)
+        obj = self.overlay.chat_json(prompt, system=SYSTEM_PROMPT, max_tokens=2000)
         if not obj:
             return None
         self.last_comment = str(obj.get("comment", ""))[:300]
@@ -185,13 +186,13 @@ class AITrader:
         allowed = {s["symbol"]: s for s in snapshots}
         open_syms = {p.get("symbol") for p in positions}
         out = []
-        for t in raw[:6]:
+        for t in raw[:8]:
             trade = self.normalize_trade(t, allowed, open_syms, risk_info, max_hold)
             if trade:
                 out.append(trade)
         if not out and obj.get("skipped"):
             self.last_comment = (self.last_comment + " | " + str(obj["skipped"]))[:300]
-        return {"trades": out[:3], "comment": self.last_comment}
+        return {"trades": out[:6], "comment": self.last_comment}
 
     def normalize_trade(self, t, allowed, open_syms, risk_info, max_hold):
         """Waliduje pojedynczy trade AI. Zwraca dict albo None (czysta funkcja, testowalna)."""

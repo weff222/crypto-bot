@@ -138,14 +138,11 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
             await exchange.set_leverage(cfg.exchange.leverage, sym)
 
     # Kontekst świata dla AI: sentymant, CoinGecko, akcje i nagłówki (tylko do analizy).
+    # Pobieramy go RÓWNOLEGLE z danymi rynkowymi, żeby nie opóźniać startu analizy.
+    world_task = None
     if getattr(cfg, "use_world_context", True):
-        try:
-            world = await asyncio.to_thread(
-                world_ctx.get, cfg.symbols, cfg.context_stocks, True)
-            L("Kontekst świata: " + world.get("summary", "brak danych")[:200])
-        except Exception as e:
-            L(f"Kontekst świata niedostępny: {e}")
-            world = {"summary": "brak danych zewnętrznych", "coin_stats": {}, "news": []}
+        world_task = asyncio.create_task(asyncio.to_thread(
+            world_ctx.get, cfg.symbols, cfg.context_stocks, True))
 
     # źródło danych: darmowe publiczne API (Binance) bez klucza, żeby nie uderzać w limity Bybit
     data_exchange = None
@@ -183,6 +180,13 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     ok_markets = sum(1 for m in markets.values()
                      if len(m.candles) >= 50 and len(m.htf_candles) >= cfg.strategy.htf_ema + 2)
     L(f"Dane gotowe: {ok_markets}/{len(cfg.symbols)} symboli ma świece + trend.")
+    if world_task is not None:
+        try:
+            world = await world_task
+            L("Kontekst świata: " + world.get("summary", "brak danych")[:200])
+        except Exception as e:
+            L(f"Kontekst świata niedostępny: {e}")
+            world = {"summary": "brak danych zewnętrznych", "coin_stats": {}, "news": []}
 
     if ai.enabled:
         L(f"AI: {ai.status()} | skan co {cfg.ai_scan_interval_sec}s, ocena sygnałów="
@@ -222,6 +226,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
     last_report = 0.0
     last_ai_scan = 0.0
     last_pos_review = 0.0
+    pos_review_ts = {}
     last_warmup_log = 0.0
     last_no_signal_log = 0.0
     last_world_refresh = time.time()
@@ -505,26 +510,46 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     "status": "closed",
                 }
 
-            # 6b) AI ocenia najgorszą otwartą pozycję (max raz na 90 s)
-            if (ai.enabled and portfolio.positions
-                    and now - last_pos_review >= cfg.ai_position_review_sec):
-                last_pos_review = now
-                worst = None
-                worst_r = 999.0
+            # 6b) AI ocenia otwarte pozycje: priorytet zagrożone / oddające MFE /
+            # po nowej świecy. Kilka pozycji na cykl, ale z limitem, by nie spamować LLM.
+            if ai.enabled and portfolio.positions:
+                candidates = []
                 for p in portfolio.positions:
                     px = prices.get(p.symbol)
                     if not px:
                         continue
                     rv = p.r_now(px)
-                    if rv < worst_r:
-                        worst_r = rv
-                        worst = (p, px)
-                if worst and (worst_r < 0.5 or worst[0].mfe_r >= 0.8):
-                    p, px = worst
+                    held_min = (now - p.opened_at) / 60.0
+                    max_min = (p.max_hold_sec / 60.0 if p.max_hold_sec
+                               else p.max_hold_bars * tf_min)
+                    near_time = max_min > 0 and held_min / max_min >= 0.75
+                    gave_back = p.mfe_r >= 0.8 and rv < p.mfe_r * 0.5
+                    fresh = p.symbol in new_closed
+                    # priorytet: głęboka strata > oddane MFE > blisko czasu > świeca
+                    score = 0.0
+                    if rv < 0.5:
+                        score += 3.0 + max(0.0, -rv)
+                    if gave_back:
+                        score += 2.5
+                    if near_time:
+                        score += 1.5
+                    if fresh:
+                        score += 0.8
+                    if score > 0:
+                        candidates.append((score, p, px, rv))
+                candidates.sort(key=lambda x: x[0], reverse=True)
+                reviewed = 0
+                for score, p, px, rv in candidates:
+                    if reviewed >= 3:
+                        break
+                    # ta sama pozycja nie częściej niż co interwał
+                    if now - pos_review_ts.get(p.id, 0.0) < cfg.ai_position_review_sec:
+                        continue
+                    pos_review_ts[p.id] = now
                     mi = market_info(p.symbol, ind_cache.get(p.symbol)) if p.symbol in markets else {}
                     info = {
                         "symbol": p.symbol, "side": p.side, "entry": p.entry, "price": px,
-                        "pnl": p.unrealized_pnl(px), "r": worst_r,
+                        "pnl": p.unrealized_pnl(px), "r": rv,
                         "mfe_r": p.mfe_r, "mae_r": p.mae_r,
                         "held_min": (now - p.opened_at) / 60.0,
                         "max_min": p.max_hold_sec / 60.0 if p.max_hold_sec else p.max_hold_bars * tf_min,
@@ -534,6 +559,7 @@ async def run_bot(cfg: BotConfig, log_callback=None, state=None):
                     except Exception as e:
                         dec = None
                         log_err("posreview", f"AI review: {e}")
+                    reviewed += 1
                     if dec and dec.get("action") in ("close", "partial", "trail"):
                         L(f"AI POZYCJA {p.symbol}: {dec['action']} — {dec.get('reason','')}")
                         await executor.apply_ai_action(

@@ -39,8 +39,10 @@ CONTEXT_STOCKS = ["AAPL", "TSLA", "NVDA", "MSFT", "AMD"]
 class RiskConfig:
     risk_per_trade: float = 0.005          # 0.5% kapitału ryzyka na trade
     daily_loss_limit: float = 0.03         # 3% dziennie -> kill switch
-    max_open_positions: int = 8            # kilka pozycji jednocześnie, ale z kontrolą marginesu
-    allow_short: bool = True               # long + short; False = tylko long
+    max_open_positions: int = 10           # wiele pozycji jednocześnie, ale z kontrolą marginesu/korelacji
+    allow_short: bool = True              # long + short; False = tylko long
+    max_directional_exposure_pct: float = 0.65  # max 65% portfela netto w jednym kierunku ( LONG/SHORT )
+    max_same_direction_positions: int = 5  # max pozycji w jednym kierunku (kontrola korelacji)
     max_drawdown: float = 0.12             # 12% od szczytu -> kill switch
     cooldown_after_loss_sec: int = 60      # pauza po stracie (globalna)
     max_trades_per_day: int = 500
@@ -130,15 +132,15 @@ class BotConfig:
     log_level: str = "INFO"
     log_dir: str = "logs"
     report_interval_sec: int = 180
-    ai_scan_interval_sec: int = 20         # AI sam skanuje rynek, gdy brak sygnałów
-    plan_trades_per_hour: int = 4          # SUFIT: maks. trade'ów na godzinę (nie cel)
+    ai_scan_interval_sec: int = 15         # AI sam skanuje rynek częściej, szuka wielu okazji
+    plan_trades_per_hour: int = 6          # SUFIT: maks. trade'ów na godzinę (nie cel)
     ai_review_signals: bool = True          # AI ocenia sygnały z reguł
     use_ai_memory: bool = True              # werdykt po rundzie + nauka na kolejną
     demo_mode: bool = False                # tryb demo: 5m, luźniejsze progi, więcej trade'ów (mniej dokładne)
-    max_new_positions_per_cycle: int = 3    # pozwól otworzyć kilka pozycji w jednym cyklu
+    max_new_positions_per_cycle: int = 5    # pozwól otworzyć kilka pozycji w jednym cyklu
     taker_fee: float = 0.00055              # opłata taker na stronę (0.055%)
     slippage_bps: float = 2.0               # zakładany poślizg na stronę (0.02%)
-    ai_position_review_sec: int = 90        # co ile AI może ocenić najgorszą otwartą pozycję
+    ai_position_review_sec: int = 60        # co ile AI może ocenić otwarte pozycje
     risk: RiskConfig = field(default_factory=RiskConfig)
     strategy: StrategyConfig = field(default_factory=StrategyConfig)
     exchange: ExchangeConfig = field(default_factory=ExchangeConfig)

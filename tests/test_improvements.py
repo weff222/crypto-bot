@@ -152,6 +152,91 @@ def test_fees_hit_pnl():
     print("OK fees:", round(pos.fee, 4), "pnl:", round(pos.pnl, 4))
 
 
+def test_directional_exposure_guard():
+    cfg = BotConfig()
+    cfg.initial_capital = 100.0
+    cfg.exchange.leverage = 1
+    pf = Portfolio(100.0, fee_rate=cfg.taker_fee, leverage=1.0)
+    rm = RiskManager(cfg, pf)
+    # otwarty LONG zajmuje 80% equity -> kolejny LONG odrzucony, SHORT dozwolony
+    p = _pos(entry=100.0, sl=99.5, tp=104.0)
+    p.notional = 80.0
+    p.size = 0.8
+    pf.open_position(p)
+    long_sig = Signal(side="long", entry=100.0, stop_loss=99.5, take_profit=102.0, reason="t")
+    ok, why, _ = rm.validate_signal(long_sig, 100.0, "ETH/USDT:USDT")
+    assert not ok and "ekspozycja LONG" in why, why
+    short_sig = Signal(side="short", entry=100.0, stop_loss=100.5, take_profit=98.0, reason="t")
+    ok2, why2, _ = rm.validate_signal(short_sig, 100.0, "ETH/USDT:USDT")
+    assert ok2, why2
+    print("OK directional exposure:", why)
+
+
+def test_same_direction_concentration_guard():
+    cfg = BotConfig()
+    cfg.initial_capital = 1000.0
+    cfg.exchange.leverage = 1
+    cfg.risk.max_directional_exposure_pct = 0.99
+    cfg.risk.max_same_direction_positions = 2
+    pf = Portfolio(1000.0, fee_rate=cfg.taker_fee, leverage=1.0)
+    rm = RiskManager(cfg, pf)
+    for i in range(2):
+        p = _pos(entry=100.0, sl=99.5, tp=104.0)
+        p.id = f"T{i}"
+        p.symbol = f"S{i}/USDT:USDT"
+        p.notional = 10.0
+        p.size = 0.1
+        pf.open_position(p)
+    sig = Signal(side="long", entry=100.0, stop_loss=99.5, take_profit=102.0, reason="t")
+    ok, why, _ = rm.validate_signal(sig, 100.0, "NEW/USDT:USDT")
+    assert not ok and "w jednym kierunku" in why, why
+    print("OK same-direction guard:", why)
+
+
+class _StubOverlay:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def available(self):
+        return True
+
+    def chat_json(self, *a, **k):
+        return self.payload
+
+
+def test_ai_returns_multiple_trades_up_to_cap():
+    cfg = BotConfig()
+    cfg.risk.allow_short = True
+    syms = [f"C{i}/USDT:USDT" for i in range(8)]
+    snaps = [{"symbol": s, "atr_pct": 0.01, "price": 100.0} for s in syms]
+    payload = {"trades": [
+        {"symbol": s, "side": "long", "sl_pct": 0.4, "tp_pct": 2.0,
+         "hold_min": 60, "size_pct": 5, "confidence": 0.7, "reason": "t"}
+        for s in syms
+    ], "comment": "ok"}
+    ai = AITrader(cfg, _StubOverlay(payload))
+    risk_info = {"cost_pct": 0.17, "min_net_rr": 1.5, "min_edge_cost_mult": 3.0,
+                 "tf_min": 15, "allow_short": True, "max_hold_min": 120}
+    dec = ai.decide(snaps, [], risk_info)
+    assert dec is not None
+    assert 1 < len(dec["trades"]) <= 6, len(dec["trades"])
+    print("OK AI multi-trade:", len(dec["trades"]))
+
+
+def test_ai_rejects_open_symbol_duplicate():
+    cfg = BotConfig()
+    ai = AITrader(cfg, _StubOverlay({"trades": [
+        {"symbol": "BTC/USDT:USDT", "side": "long", "sl_pct": 0.4, "tp_pct": 2.0,
+         "hold_min": 60, "size_pct": 5, "confidence": 0.7, "reason": "t"}
+    ]}))
+    snaps = [{"symbol": "BTC/USDT:USDT", "atr_pct": 0.01, "price": 100.0}]
+    risk_info = {"cost_pct": 0.17, "min_net_rr": 1.5, "min_edge_cost_mult": 3.0,
+                 "tf_min": 15, "allow_short": True, "max_hold_min": 120}
+    dec = ai.decide(snaps, [{"symbol": "BTC/USDT:USDT", "side": "long"}], risk_info)
+    assert dec["trades"] == [], dec
+    print("OK AI rejects duplicate symbol")
+
+
 if __name__ == "__main__":
     test_cost_gate_rejects_tiny_tp()
     test_no_hidden_2x_notional_at_1x()
@@ -162,4 +247,8 @@ if __name__ == "__main__":
     test_ai_tp_hold_consistency()
     test_ai_rejects_impossible_tp()
     test_fees_hit_pnl()
+    test_directional_exposure_guard()
+    test_same_direction_concentration_guard()
+    test_ai_returns_multiple_trades_up_to_cap()
+    test_ai_rejects_open_symbol_duplicate()
     print("ALL TESTS PASSED")
